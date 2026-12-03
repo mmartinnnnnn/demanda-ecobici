@@ -23,6 +23,10 @@ def _require(name: str) -> str:
     return value
 
 
+def db_dsn_from_env() -> str:
+    return _require("ECOBICI_DB_DSN")
+
+
 @dataclass(frozen=True)
 class Settings:
     client_id: str = field(repr=False)
@@ -36,7 +40,7 @@ class Settings:
         return cls(
             client_id=_require("BA_CLIENT_ID"),
             client_secret=_require("BA_CLIENT_SECRET"),
-            db_dsn=_require("ECOBICI_DB_DSN"),
+            db_dsn=db_dsn_from_env(),
             gbfs_base_url=os.environ.get("GBFS_BASE_URL", DEFAULT_GBFS_BASE_URL).rstrip("/"),
             http_timeout_s=float(os.environ.get("HTTP_TIMEOUT_S", "20")),
         )

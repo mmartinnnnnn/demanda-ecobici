@@ -19,6 +19,12 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
 ]
+analysis = [
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+    "sqlalchemy>=2.0",
+    "jupyterlab>=4",
+]
 
 [project.scripts]
 ecobici-ingest = "ecobici.ingest.cli:main"
@@ -31,6 +37,7 @@ testpaths = ["tests"]
 markers = ["integration: requiere un Postgres real (ECOBICI_DB_DSN)"]
 
 [tool.ruff]
+extend-exclude = ["notebooks"]
 line-length = 100
 target-version = "py311"
 
@@ -39,4 +46,4 @@ select = ["E", "F", "I", "B", "UP", "S"]
 ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S105", "S106"]
+"tests/*" = ["S105", "S106", "E501"]

@@ -9,13 +9,13 @@ Proyecto de ML e ingeniería de datos de punta a punta: ingesta continua del fee
 | Fase | Contenido | Estado |
 |---|---|---|
 | 1. Ingesta | Cliente GBFS, Postgres, DAGs de Airflow cada 5 min | ✅ |
-| 2. Históricos y clima | Recorridos de BA Data, Open-Meteo, EDA | ⏳ |
+| 2. Históricos y clima | Recorridos de BA Data, Open-Meteo, EDA | ✅ |
 | 3. Features | Modelos dbt: staging, intermediate, marts | ⏳ |
 | 4. Modelado | Baselines, XGBoost, validación temporal, MLflow | ⏳ |
 | 5. Serving | FastAPI en Docker | ⏳ |
 | 6. Dashboard | Streamlit | ⏳ |
 
-## Arquitectura (fase 1)
+## Arquitectura
 
 ```
 API Transporte GCBA (GBFS)
@@ -24,12 +24,41 @@ API Transporte GCBA (GBFS)
 Airflow (LocalExecutor) ──► ecobici-ingest ──► Postgres (raw.station_status,
                                                         raw.station_information,
                                                         raw.ingestion_runs)
+Open-Meteo (cada hora) ───────────────────────────► raw.weather_hourly
+BA Data (recorridos, carga anual a mano) ─────────► raw.trips
 ```
 
 - **Idempotente:** `raw.station_status` tiene clave `(station_id, last_reported)`, así que reingestar el mismo snapshot no duplica filas.
 - **Tolerante a fallos:** reintentos con backoff ante 5xx o errores de red; una estación con datos inválidos se descarta sin cortar la corrida.
 - **Sin filtrar credenciales:** la API pide `client_id` y `client_secret` en la URL. El cliente nunca deja que esa URL llegue a una excepción o a un log.
 - **Observabilidad:** cada corrida queda en `raw.ingestion_runs` (filas recibidas y nuevas), lo que permite detectar huecos.
+
+## Cargar históricos y clima (fase 2)
+
+No necesitan credenciales de la API Transporte. Se corren desde tu máquina contra el Postgres del compose:
+
+```bash
+pip install -e .
+export ECOBICI_DB_DSN=postgresql://ecobici:<ECOBICI_DB_PASSWORD>@localhost:5432/ecobici
+```
+
+```bash
+# 1. Recorridos: bajá el archivo del año desde https://data.buenosaires.gob.ar/dataset/bicicletas-publicas
+#    (o copiá su URL) y cargalo. Recargar un año reemplaza solo ese año.
+ecobici-ingest trips --year 2024 --file data/raw/recorridos-realizados-2024.zip
+ecobici-ingest trips --year 2024 --url https://<url-del-archivo-en-BA-Data>
+
+# 2. Clima histórico horario (Open-Meteo, sin API key)
+ecobici-ingest weather-archive --start 2023-01-01 --end 2024-12-31
+
+# 3. EDA
+pip install -e ".[analysis]"
+jupyter lab notebooks/01_eda.ipynb
+```
+
+El pronóstico del clima se actualiza solo cada hora con el DAG `ecobici_weather`.
+
+Los archivos de recorridos cambian de formato entre años (nombres de columnas, ids de estación como `2` o `2BAEcobici`, separador `,` o `;`, duración en segundos o `H:M:S`). El cargador normaliza todo y descarta filas sin fecha o estación de origen y recorridos de más de 24 h.
 
 ## Correr en local
 
@@ -60,4 +89,4 @@ ECOBICI_TEST_DB_DSN=postgresql://ecobici:<pass>@localhost:5432/ecobici pytest -m
 
 - **Estado de estaciones:** feed GBFS de Ecobici en la API Transporte del GCBA (requiere registro gratuito).
 - **Recorridos históricos:** dataset `bicicletas-publicas` de [BA Data](https://data.buenosaires.gob.ar/).
-- **Clima:** [Open-Meteo](https://open-meteo.com/) (fases siguientes).
+- **Clima:** [Open-Meteo](https://open-meteo.com/), histórico (ERA5) y pronóstico horario, sin API key.
