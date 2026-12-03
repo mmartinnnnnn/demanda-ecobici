@@ -60,3 +60,72 @@ def test_information_upsert_only_counts_changes(conn):
         "SELECT capacity FROM raw.station_information WHERE station_id='1'"
     ).fetchone()[0]
     assert cap == 25
+
+
+# --- Fase 2: recorridos y clima -------------------------------------------------------
+
+
+def _trips_csv(tmp_path, rows: list[str]):
+    header = "id_estacion_origen,fecha_origen_recorrido,id_estacion_destino,duracion_recorrido"
+    path = tmp_path / "r.csv"
+    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def conn2(conn):
+    conn.execute("TRUNCATE raw.trips, raw.weather_hourly")
+    conn.commit()
+    return conn
+
+
+def test_trips_reload_replaces_only_that_year(conn2, tmp_path):
+    from ecobici.ingest.trips import load_trips_file
+
+    y23 = _trips_csv(tmp_path, ["2,2023-05-01 10:00:00,3,600"])
+    load_trips_file(conn2, y23, 2023)
+    y24 = _trips_csv(tmp_path, ["2,2024-05-01 10:00:00,3,600", "3,2024-05-01 11:00:00,2,300"])
+    assert load_trips_file(conn2, y24, 2024).rows_loaded == 2
+    assert load_trips_file(conn2, y24, 2024).rows_loaded == 2
+    counts = dict(
+        conn2.execute(
+            "SELECT source_year, count(*) FROM raw.trips GROUP BY 1 ORDER BY 1"
+        ).fetchall()
+    )
+    assert counts == {2023: 1, 2024: 2}
+    # 10:00 en Buenos Aires = 13:00 UTC
+    hour = conn2.execute(
+        "SELECT extract(hour FROM started_at AT TIME ZONE 'UTC') FROM raw.trips "
+        "WHERE source_year = 2023"
+    ).fetchone()[0]
+    assert int(hour) == 13
+
+
+def test_trips_all_invalid_keeps_previous_data(conn2, tmp_path):
+    from ecobici.ingest.trips import load_trips_file
+
+    good = _trips_csv(tmp_path, ["2,2024-05-01 10:00:00,3,600"])
+    load_trips_file(conn2, good, 2024)
+    bad = _trips_csv(tmp_path, ["x,no-es-fecha,3,600"])
+    with pytest.raises(ValueError):
+        load_trips_file(conn2, bad, 2024)
+    conn2.rollback()
+    assert conn2.execute("SELECT count(*) FROM raw.trips").fetchone()[0] == 1
+
+
+def test_weather_archive_wins_over_forecast(conn2):
+    from ecobici.ingest.weather import WeatherHour, load_weather
+
+    ts = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+    def hour(temp):
+        return WeatherHour(ts, temp, temp, 0.0, 50.0, 10.0, 1)
+
+    load_weather(conn2, [hour(20.0)], "forecast", now=ts.replace(hour=0))
+    assert load_weather(conn2, [hour(22.0)], "archive") == 1
+    # Un pronóstico posterior no pisa el dato del archivo.
+    assert load_weather(conn2, [hour(30.0)], "forecast") == 0
+    row = conn2.execute(
+        "SELECT temperature_c, source, is_forecast FROM raw.weather_hourly"
+    ).fetchone()
+    assert row == (22.0, "archive", False)
