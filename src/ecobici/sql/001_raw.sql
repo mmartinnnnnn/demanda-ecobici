@@ -21,8 +21,7 @@ CREATE TABLE IF NOT EXISTS raw.station_status (
     PRIMARY KEY (station_id, last_reported)
 );
 
-CREATE INDEX IF NOT EXISTS station_status_last_reported_idx
-    ON raw.station_status (last_reported);
+-- El índice de tiempo está en 003_compact_indexes.sql (BRIN).
 
 -- Metadata de estaciones. Se pisa con el último valor (upsert) y se guarda cuándo cambió.
 CREATE TABLE IF NOT EXISTS raw.station_information (
