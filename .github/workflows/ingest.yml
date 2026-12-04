@@ -1,0 +1,77 @@
+# Ingesta programada 100% gratis: GitHub Actions + Postgres gratis (Neon).
+# Reemplaza a Airflow cuando no hay una máquina prendida 24/7. Airflow (docker-compose)
+# sigue disponible como alternativa.
+#
+# Secrets requeridos (Settings → Secrets and variables → Actions):
+#   BA_CLIENT_ID, BA_CLIENT_SECRET   credenciales de la API Transporte del GCBA
+#   ECOBICI_DB_DSN                   connection string de Neon (con sslmode=require)
+#
+# Notas:
+# - GitHub puede demorar las corridas programadas varios minutos o saltear alguna en horas
+#   de mucha carga. Por eso se evitan los minutos "redondos" (:00, :15, ...).
+# - En repos públicos, GitHub desactiva los workflows programados después de 60 días sin
+#   actividad en el repo. Se reactivan desde la pestaña Actions.
+
+name: Ingesta
+
+on:
+  schedule:
+    - cron: "19,34,49 * * * *" # stationStatus
+    - cron: "4 * * * *" #        stationStatus + clima (una vez por hora)
+    - cron: "41 3 * * *" #       stationInformation (una vez por día)
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Qué correr
+        type: choice
+        options: [status, info, weather-forecast, todo]
+        default: todo
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ingesta
+  cancel-in-progress: false
+
+env:
+  DAILY_CRON: "41 3 * * *"
+  HOURLY_CRON: "4 * * * *"
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BA_CLIENT_ID: ${{ secrets.BA_CLIENT_ID }}
+      BA_CLIENT_SECRET: ${{ secrets.BA_CLIENT_SECRET }}
+      ECOBICI_DB_DSN: ${{ secrets.ECOBICI_DB_DSN }}
+      TASK: ${{ inputs.task }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install .
+
+      - name: stationStatus
+        if: >-
+          (github.event_name == 'schedule' && github.event.schedule != env.DAILY_CRON) ||
+          (github.event_name == 'workflow_dispatch' && contains(fromJSON('["status","todo"]'), inputs.task))
+        run: ecobici-ingest status
+
+      - name: Clima (pronóstico y últimos 7 días)
+        if: >-
+          (github.event_name == 'schedule' && github.event.schedule == env.HOURLY_CRON) ||
+          (github.event_name == 'workflow_dispatch' && contains(fromJSON('["weather-forecast","todo"]'), inputs.task))
+        # Que falle el clima no tiene que marcar como fallida la ingesta de estaciones.
+        continue-on-error: true
+        run: ecobici-ingest weather-forecast
+
+      - name: stationInformation
+        if: >-
+          (github.event_name == 'schedule' && github.event.schedule == env.DAILY_CRON) ||
+          (github.event_name == 'workflow_dispatch' && contains(fromJSON('["info","todo"]'), inputs.task))
+        run: ecobici-ingest info

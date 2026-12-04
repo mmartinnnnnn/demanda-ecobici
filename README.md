@@ -2,13 +2,13 @@
 
 ¿Cuántas bicis va a haber disponibles en cada estación de Ecobici (Buenos Aires) dentro de 1 a 3 horas?
 
-Proyecto de ML e ingeniería de datos de punta a punta: ingesta continua del feed GBFS oficial, orquestación con Airflow, features con dbt, modelos de series de tiempo (baseline y XGBoost con validación temporal y clima como variable exógena), registro en MLflow, API con FastAPI en Docker y dashboard en Streamlit.
+Proyecto de ML e ingeniería de datos de punta a punta: ingesta continua del feed GBFS oficial (programada con GitHub Actions, o con Airflow en Docker), features con dbt, modelos de series de tiempo (baseline y XGBoost con validación temporal y clima como variable exógena), registro en MLflow, API con FastAPI en Docker y dashboard en Streamlit.
 
 ## Estado
 
 | Fase | Contenido | Estado |
 |---|---|---|
-| 1. Ingesta | Cliente GBFS, Postgres, DAGs de Airflow cada 5 min | ✅ |
+| 1. Ingesta | Cliente GBFS, Postgres, GitHub Actions cada 15 min (o Airflow) | ✅ |
 | 2. Históricos y clima | Recorridos de BA Data, Open-Meteo, EDA | ✅ |
 | 3. Features | Modelos dbt: staging, intermediate, marts | ⏳ |
 | 4. Modelado | Baselines, XGBoost, validación temporal, MLflow | ⏳ |
@@ -18,15 +18,18 @@ Proyecto de ML e ingeniería de datos de punta a punta: ingesta continua del fee
 ## Arquitectura
 
 ```
-API Transporte GCBA (GBFS)
-   │  stationStatus cada 5 min · stationInformation diario
-   ▼
-Airflow (LocalExecutor) ──► ecobici-ingest ──► Postgres (raw.station_status,
-                                                        raw.station_information,
-                                                        raw.ingestion_runs)
-Open-Meteo (cada hora) ───────────────────────────► raw.weather_hourly
-BA Data (recorridos, carga anual a mano) ─────────► raw.trips
+API Transporte GCBA (GBFS) ──┐  stationStatus cada 15 min · stationInformation diario
+Open-Meteo ──────────────────┤  clima cada hora
+                             ▼
+        GitHub Actions (cron) ──► ecobici-ingest ──► Postgres en Neon (plan gratis)
+                                                     raw.station_status
+                                                     raw.station_information
+                                                     raw.weather_hourly
+                                                     raw.ingestion_runs
+BA Data (recorridos, carga anual a mano) ──────────► raw.trips
 ```
+
+La ingesta corre gratis en GitHub Actions y escribe en un Postgres gratuito de Neon: no hace falta ninguna máquina prendida ([docs/ingesta-gratis.md](docs/ingesta-gratis.md)). La misma CLI corre también con Airflow en Docker (`docker-compose.yml`) para quien tenga un servidor ([docs/oracle-vm.md](docs/oracle-vm.md)).
 
 - **Idempotente:** `raw.station_status` tiene clave `(station_id, last_reported)`, así que reingestar el mismo snapshot no duplica filas.
 - **Tolerante a fallos:** reintentos con backoff ante 5xx o errores de red; una estación con datos inválidos se descarta sin cortar la corrida.
@@ -70,7 +73,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Airflow queda en http://localhost:8080. Para el despliegue 24/7 en una VM gratis, ver [docs/oracle-vm.md](docs/oracle-vm.md).
+Airflow queda en http://localhost:8080. Para la ingesta 24/7 sin servidor, ver [docs/ingesta-gratis.md](docs/ingesta-gratis.md).
 
 ## Desarrollo
 
