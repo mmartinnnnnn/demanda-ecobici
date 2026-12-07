@@ -24,3 +24,8 @@ logs/
 dbt/target/
 dbt/dbt_packages/
 dbt/logs/
+
+# Entrenamiento
+artifacts/
+mlruns/
+mlflow.db

@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[dev,train]"
       - run: ruff check . && ruff format --check .
       - run: pytest -v
         env:
@@ -53,8 +53,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dbt]"
+      - run: pip install -e ".[dbt,train]"
       - name: Datos sintéticos
-        run: python scripts/synthetic_data.py
+        run: python scripts/synthetic_data.py --days 75  # 2+ meses: un fold de backtest
       - name: dbt build (modelos y tests)
         run: ./scripts/dbt.sh build
+      # Mismo camino que el workflow de entrenamiento, en chico: Postgres -> DuckDB -> dbt -> modelo.
+      - name: Entrenamiento de prueba (DuckDB)
+        env:
+          DUCKDB_PATH: ${{ github.workspace }}/data/ecobici.duckdb
+          MLFLOW_TRACKING_URI: sqlite:///${{ github.workspace }}/mlflow.db
+        run: |
+          ecobici-train export
+          ./scripts/dbt.sh build --target duckdb
+          ecobici-train fit --test-months 1 --n-estimators 20 --max-train-rows 200000

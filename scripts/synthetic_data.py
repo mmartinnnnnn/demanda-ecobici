@@ -1,11 +1,12 @@
 """Carga datos sintéticos chicos en la base de ECOBICI_DB_DSN, para probar dbt en CI.
 
 Genera recorridos con patrón diario (picos 8 h y 18 h) para 20 estaciones durante 3 semanas
-y clima horario, y los carga con los mismos cargadores que usa la ingesta real.
+(o `--days N`) y clima horario, y los carga con los mismos cargadores que usa la ingesta real.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import os
 import random
@@ -24,6 +25,9 @@ STATIONS = 20
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--days", type=int, default=DAYS)
+    days = parser.parse_args().days
     random.seed(42)
     dsn = os.environ["ECOBICI_DB_DSN"]
     with tempfile.TemporaryDirectory() as tmp:
@@ -41,7 +45,7 @@ def main() -> int:
                     "fecha_destino_recorrido",
                 ]
             )
-            for day in range(DAYS):
+            for day in range(days):
                 for hour in range(24):
                     peak = 6 if hour in (8, 18) else 2 if 7 <= hour <= 21 else 0
                     for station in range(1, STATIONS + 1):
@@ -71,7 +75,7 @@ def main() -> int:
                 wind_speed_kmh=10,
                 weather_code=1,
             )
-            for h in range(-24, (DAYS + 1) * 24)
+            for h in range(-24, (days + 1) * 24)
         ]
         with db.connect(dsn) as conn:
             db.migrate(conn)
