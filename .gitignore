@@ -19,3 +19,8 @@ data/
 mlruns/
 backups/
 logs/
+
+# dbt
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/

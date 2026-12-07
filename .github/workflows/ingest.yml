@@ -22,7 +22,7 @@ on:
       task:
         description: Qué correr
         type: choice
-        options: [weather-forecast, weather-archive, trips]
+        options: [weather-forecast, weather-archive, trips, dbt]
         default: weather-forecast
       year:
         description: "trips: año del archivo de BA Data (ej. 2025)"
@@ -58,7 +58,7 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: pip install .
+      - run: pip install ".[dbt]"
 
       - name: Clima (pronóstico y últimos 7 días)
         if: >-
@@ -85,3 +85,10 @@ jobs:
           year=$(date -u +%Y)
           ecobici-ingest trips --year "$((year - 1))" --skip-missing
           ecobici-ingest trips --year "$year" --skip-missing
+
+      # Después de recargar recorridos, reconstruye y testea las vistas de features.
+      - name: dbt build
+        if: >-
+          (github.event_name == 'schedule' && github.event.schedule == env.MONTHLY_CRON) ||
+          (github.event_name == 'workflow_dispatch' && contains(fromJSON('["trips","dbt"]'), inputs.task))
+        run: ./scripts/dbt.sh build

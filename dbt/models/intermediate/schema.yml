@@ -1,0 +1,20 @@
+version: 2
+
+models:
+  - name: int_station_hours
+    description: Grilla completa estación × hora entre la primera y la última hora con actividad de cada estación; las horas sin recorridos valen 0.
+    columns:
+      - name: departures
+        data_tests: [not_null]
+      - name: arrivals
+        data_tests: [not_null]
+  - name: int_calendar
+    description: Hora del día, día de la semana, mes, fin de semana y feriado, en hora local.
+    columns:
+      - name: hour_start
+        data_tests: [unique, not_null]
+      - name: hour_of_day
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23]

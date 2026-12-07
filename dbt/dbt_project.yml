@@ -1,0 +1,32 @@
+name: ecobici
+version: "1.0.0"
+config-version: 2
+profile: ecobici
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: target
+clean-targets: ["target", "dbt_packages"]
+
+# Todo se materializa como vista: con el plan gratis de Neon (1 GB) no entra una tabla
+# de features de ~7 M filas (estación × hora × 2 años). El costo se paga al leer, una
+# vez por entrenamiento, y el modelo exporta el mart a Parquet.
+models:
+  ecobici:
+    +materialized: view
+    staging:
+      +schema: staging
+    intermediate:
+      +schema: intermediate
+    marts:
+      +schema: marts
+
+seeds:
+  ecobici:
+    +schema: ref_data
+    feriados_ar:
+      +column_types:
+        fecha: date
+        nombre: text

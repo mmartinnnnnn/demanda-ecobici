@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  - name: stg_trips_hourly
+    description: Salidas y llegadas por estación y hora (UTC), sumando archivos anuales.
+    columns:
+      - name: station_id
+        data_tests: [not_null]
+      - name: hour_start
+        data_tests: [not_null]
+      - name: departures
+        data_tests: [not_null]
+      - name: arrivals
+        data_tests: [not_null]
+  - name: stg_stations
+    columns:
+      - name: station_id
+        data_tests: [unique, not_null]
+  - name: stg_weather
+    columns:
+      - name: hour_start
+        data_tests: [unique, not_null]
+  - name: stg_feriados
+    columns:
+      - name: fecha
+        data_tests: [unique, not_null]
