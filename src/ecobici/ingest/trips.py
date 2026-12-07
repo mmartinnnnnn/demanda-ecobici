@@ -402,19 +402,19 @@ def load_trips_hourly(conn: psycopg.Connection, path: Path, year: int) -> LoadSt
         with cur.copy(COPY_HOURLY_SQL) as copy:
             for (station_id, hour), (dep, arr) in agg.counts.items():
                 copy.write_row((year, station_id, hour, dep, arr))
-        for station_id, meta in agg.stations.items():
-            if meta.name is None or meta.lat is None or meta.lon is None:
-                continue
-            cur.execute(
-                UPSERT_STATION_FROM_TRIPS,
-                {
-                    "station_id": station_id,
-                    "name": meta.name,
-                    "lat": meta.lat,
-                    "lon": meta.lon,
-                    "address": meta.address,
-                },
-            )
+        station_rows = [
+            {
+                "station_id": station_id,
+                "name": meta.name,
+                "lat": meta.lat,
+                "lon": meta.lon,
+                "address": meta.address,
+            }
+            for station_id, meta in agg.stations.items()
+            if meta.name is not None and meta.lat is not None and meta.lon is not None
+        ]
+        # executemany manda todas las filas en un solo pipeline (no una ida y vuelta por fila).
+        cur.executemany(UPSERT_STATION_FROM_TRIPS, station_rows)
     log.info(
         "recorridos %d (agregado): %d leídas, %d válidas, %d filas estación-hora, %d estaciones",
         year,

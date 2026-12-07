@@ -135,15 +135,40 @@ class OpenMeteoClient:
         return self._get(FORECAST_URL, {"past_days": past_days, "forecast_days": forecast_days})
 
 
-UPSERT_WEATHER = """
+# Carga en bloque: COPY a una tabla temporal y un solo INSERT ... ON CONFLICT.
+# Escribir fila por fila hace un viaje de red por hora de clima; con la base lejos
+# (GitHub Actions en EE.UU., Neon en São Paulo) eso son minutos para un año de datos.
+CREATE_STAGE = """
+CREATE TEMP TABLE weather_stage (
+    ts                 TIMESTAMPTZ,
+    temperature_c      DOUBLE PRECISION,
+    apparent_temp_c    DOUBLE PRECISION,
+    precipitation_mm   DOUBLE PRECISION,
+    relative_humidity  DOUBLE PRECISION,
+    wind_speed_kmh     DOUBLE PRECISION,
+    weather_code       INTEGER,
+    is_forecast        BOOLEAN,
+    source             TEXT
+) ON COMMIT DROP
+"""
+
+COPY_STAGE = """
+COPY weather_stage (
+    ts, temperature_c, apparent_temp_c, precipitation_mm, relative_humidity,
+    wind_speed_kmh, weather_code, is_forecast, source
+) FROM STDIN
+"""
+
+MERGE_STAGE = """
 INSERT INTO raw.weather_hourly (
     ts, temperature_c, apparent_temp_c, precipitation_mm, relative_humidity,
     wind_speed_kmh, weather_code, is_forecast, source, fetched_at
-) VALUES (
-    %(ts)s, %(temperature_c)s, %(apparent_temp_c)s, %(precipitation_mm)s,
-    %(relative_humidity)s, %(wind_speed_kmh)s, %(weather_code)s, %(is_forecast)s,
-    %(source)s, now()
 )
+SELECT DISTINCT ON (ts)
+    ts, temperature_c, apparent_temp_c, precipitation_mm, relative_humidity,
+    wind_speed_kmh, weather_code, is_forecast, source, now()
+FROM weather_stage
+ORDER BY ts
 ON CONFLICT (ts) DO UPDATE SET
     temperature_c = EXCLUDED.temperature_c,
     apparent_temp_c = EXCLUDED.apparent_temp_c,
@@ -168,15 +193,24 @@ def load_weather(
     if source not in {"archive", "forecast"}:
         raise ValueError(f"source inválido: {source}")
     now = now or datetime.now(UTC)
-    written = 0
     with conn.transaction(), conn.cursor() as cur:
-        for h in hours:
-            row = {
-                **h.__dict__,
-                "is_forecast": source == "forecast" and h.ts > now,
-                "source": source,
-            }
-            cur.execute(UPSERT_WEATHER, row)
-            written += cur.rowcount
+        cur.execute(CREATE_STAGE)
+        with cur.copy(COPY_STAGE) as copy:
+            for h in hours:
+                copy.write_row(
+                    (
+                        h.ts,
+                        h.temperature_c,
+                        h.apparent_temp_c,
+                        h.precipitation_mm,
+                        h.relative_humidity,
+                        h.wind_speed_kmh,
+                        h.weather_code,
+                        source == "forecast" and h.ts > now,
+                        source,
+                    )
+                )
+        cur.execute(MERGE_STAGE)
+        written = cur.rowcount
     log.info("clima (%s): %d horas recibidas, %d escritas", source, len(hours), written)
     return written
