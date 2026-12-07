@@ -55,7 +55,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ".[dbt,train]"
       - name: Datos sintéticos
-        run: python scripts/synthetic_data.py
+        run: python scripts/synthetic_data.py --days 75  # 2+ meses: un fold de backtest
       - name: dbt build (modelos y tests)
         run: ./scripts/dbt.sh build
       # Mismo camino que el workflow de entrenamiento, en chico: Postgres -> DuckDB -> dbt -> modelo.

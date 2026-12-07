@@ -61,7 +61,8 @@ class TrainConfig:
             "subsample": self.subsample,
             "colsample_bytree": self.colsample_bytree,
             "max_cat_to_onehot": 1,
-            "eval_metric": "mae",
+            # Early stopping con la misma pérdida que se optimiza (el MAE premia predecir de menos).
+            "eval_metric": "poisson-nloglik",
             "seed": self.seed,
             "nthread": -1,
         }
@@ -114,6 +115,10 @@ def evaluate(cfg: TrainConfig, df: pd.DataFrame, holidays: set) -> pd.DataFrame:
     features = D.model_features()
     rows = []
     folds = month_starts(df["origin_hour"], cfg.test_months)
+    if not folds:
+        raise ValueError(
+            "no hay ningún mes completo para validar: hacen falta más datos o menos --test-months"
+        )
     for i, start in enumerate(folds):
         end = (
             folds[i + 1] if i + 1 < len(folds) else df["origin_hour"].max() + pd.Timedelta(hours=1)
