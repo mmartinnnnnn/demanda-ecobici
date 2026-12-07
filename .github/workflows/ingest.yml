@@ -1,14 +1,13 @@
 # Ingesta programada 100% gratis: GitHub Actions + Postgres gratis (Neon).
-# Reemplaza a Airflow cuando no hay una máquina prendida 24/7. Airflow (docker-compose)
-# sigue disponible como alternativa.
+# Fuentes públicas, sin credenciales de APIs: recorridos históricos de BA Data y clima de
+# Open-Meteo. Airflow (docker-compose) sigue disponible como alternativa.
 #
-# Secrets requeridos (Settings → Secrets and variables → Actions):
-#   BA_CLIENT_ID, BA_CLIENT_SECRET   credenciales de la API Transporte del GCBA
-#   ECOBICI_DB_DSN                   connection string de Neon (con sslmode=require)
+# Secret requerido (Settings → Secrets and variables → Actions):
+#   ECOBICI_DB_DSN   connection string de Neon (con sslmode=require)
 #
 # Notas:
 # - GitHub puede demorar las corridas programadas varios minutos o saltear alguna en horas
-#   de mucha carga. Por eso se evitan los minutos "redondos" (:00, :15, ...).
+#   de mucha carga. Por eso se evitan los minutos "redondos".
 # - En repos públicos, GitHub desactiva los workflows programados después de 60 días sin
 #   actividad en el repo. Se reactivan desde la pestaña Actions.
 
@@ -16,16 +15,24 @@ name: Ingesta
 
 on:
   schedule:
-    - cron: "19,34,49 * * * *" # stationStatus
-    - cron: "4 * * * *" #        stationStatus + clima (una vez por hora)
-    - cron: "41 3 * * *" #       stationInformation (una vez por día)
+    - cron: "4 * * * *" #   clima: pronóstico y últimos 7 días, cada hora
+    - cron: "23 7 3 * *" #  recorridos: recarga el año en curso y el anterior, día 3 de cada mes
   workflow_dispatch:
     inputs:
       task:
         description: Qué correr
         type: choice
-        options: [status, info, weather-forecast, todo]
-        default: todo
+        options: [weather-forecast, weather-archive, trips]
+        default: weather-forecast
+      year:
+        description: "trips: año del archivo de BA Data (ej. 2025)"
+        required: false
+      start:
+        description: "weather-archive: desde (AAAA-MM-DD)"
+        required: false
+      end:
+        description: "weather-archive: hasta (AAAA-MM-DD)"
+        required: false
 
 permissions:
   contents: read
@@ -35,18 +42,15 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DAILY_CRON: "41 3 * * *"
   HOURLY_CRON: "4 * * * *"
+  MONTHLY_CRON: "23 7 3 * *"
 
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 30
     env:
-      BA_CLIENT_ID: ${{ secrets.BA_CLIENT_ID }}
-      BA_CLIENT_SECRET: ${{ secrets.BA_CLIENT_SECRET }}
       ECOBICI_DB_DSN: ${{ secrets.ECOBICI_DB_DSN }}
-      TASK: ${{ inputs.task }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -56,22 +60,28 @@ jobs:
           cache-dependency-path: pyproject.toml
       - run: pip install .
 
-      - name: stationStatus
-        if: >-
-          (github.event_name == 'schedule' && github.event.schedule != env.DAILY_CRON) ||
-          (github.event_name == 'workflow_dispatch' && contains(fromJSON('["status","todo"]'), inputs.task))
-        run: ecobici-ingest status
-
       - name: Clima (pronóstico y últimos 7 días)
         if: >-
           (github.event_name == 'schedule' && github.event.schedule == env.HOURLY_CRON) ||
-          (github.event_name == 'workflow_dispatch' && contains(fromJSON('["weather-forecast","todo"]'), inputs.task))
-        # Que falle el clima no tiene que marcar como fallida la ingesta de estaciones.
-        continue-on-error: true
+          (github.event_name == 'workflow_dispatch' && inputs.task == 'weather-forecast')
         run: ecobici-ingest weather-forecast
 
-      - name: stationInformation
-        if: >-
-          (github.event_name == 'schedule' && github.event.schedule == env.DAILY_CRON) ||
-          (github.event_name == 'workflow_dispatch' && contains(fromJSON('["info","todo"]'), inputs.task))
-        run: ecobici-ingest info
+      - name: Clima histórico
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'weather-archive'
+        env:
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+        run: ecobici-ingest weather-archive --start "$START" --end "$END"
+
+      - name: Recorridos (un año)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'trips'
+        env:
+          YEAR: ${{ inputs.year }}
+        run: ecobici-ingest trips --year "$YEAR"
+
+      - name: Recorridos (año en curso y anterior)
+        if: github.event_name == 'schedule' && github.event.schedule == env.MONTHLY_CRON
+        run: |
+          year=$(date -u +%Y)
+          ecobici-ingest trips --year "$((year - 1))" --skip-missing
+          ecobici-ingest trips --year "$year" --skip-missing

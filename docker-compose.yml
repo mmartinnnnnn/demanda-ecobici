@@ -1,4 +1,4 @@
-# Fase 1: Postgres + Airflow (LocalExecutor) para la ingesta del feed GBFS.
+# Alternativa a GitHub Actions: Postgres + Airflow (LocalExecutor) para la ingesta.
 # Los puertos se publican solo en 127.0.0.1: en la VM se accede por túnel SSH,
 # nunca expuestos a internet.
 

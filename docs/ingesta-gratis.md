@@ -1,16 +1,17 @@
 # Ingesta 100% gratis: GitHub Actions + Neon
 
-No hace falta ninguna máquina prendida. GitHub Actions corre `ecobici-ingest` cada 15 minutos y guarda los datos en una base Postgres gratuita de Neon.
+No hace falta ninguna máquina prendida. GitHub Actions corre `ecobici-ingest` y guarda los datos en una base Postgres gratuita de Neon. Solo usa fuentes públicas sin credenciales: recorridos de BA Data y clima de Open-Meteo.
 
 | Pieza | Plan gratis | Cómo lo usamos |
 |---|---|---|
-| GitHub Actions | Sin límite en repos **públicos** (runners estándar) | `.github/workflows/ingest.yml`: estado de estaciones cada 15 min, clima cada hora, info de estaciones una vez por día |
+| GitHub Actions | Sin límite en repos **públicos** (runners estándar) | `.github/workflows/ingest.yml`: clima cada hora, recarga mensual de recorridos y cargas manuales |
 | Neon (Postgres) | 1 GB de almacenamiento y 100 CU-horas de cómputo por mes, por proyecto | Base `ecobici` con el mismo esquema que el Postgres local |
 
 ## Cuánto dura el plan gratis
 
-- **Almacenamiento:** medido con 400 estaciones y un snapshot cada 15 minutos, un día ocupa unos 5 MB (tabla e índices). 1 GB alcanza para **unos 6 meses** en el peor caso. Neon no borra nada si se llena: solo rechaza escrituras nuevas hasta liberar espacio.
-- **Cómputo:** Neon apaga la base tras 5 minutos sin uso. Con una corrida cada 15 minutos queda prendida aproximadamente un tercio del tiempo, unas 60 CU-horas por mes con el tamaño mínimo (0,25 CU), dentro de las 100 gratis. Por eso no conviene bajar a 5 minutos: la base no llegaría a apagarse nunca y se pasaría del límite.
+- **Almacenamiento:** los recorridos se guardan agregados por estación y hora (`raw.trips_hourly`), unos 1,5 millones de filas por año, del orden de 150 MB con índices. Dos o tres años de historia más el clima entran holgados en 1 GB. Neon no borra nada si se llena: solo rechaza escrituras nuevas.
+- **Cómputo:** Neon apaga la base tras 5 minutos sin uso. Con una corrida de clima por hora queda prendida menos de un 15 % del tiempo, muy por debajo de las 100 CU-horas gratis.
+- **Actions:** gratis sin límite en repos públicos. La carga de un año de recorridos tarda unos minutos (descarga de ~100 MB y agregado).
 
 ## Paso a paso
 
@@ -28,36 +29,39 @@ No hace falta ninguna máquina prendida. GitHub Actions corre `ecobici-ingest` c
 
 ### 2. Secrets en GitHub
 
-En el repo: **Settings → Secrets and variables → Actions → New repository secret**. Creá tres:
+En el repo: **Settings → Secrets and variables → Actions → New repository secret**:
 
 | Nombre | Valor |
 |---|---|
 | `ECOBICI_DB_DSN` | el connection string de Neon |
-| `BA_CLIENT_ID` | el `client_id` que te mandó la API Transporte |
-| `BA_CLIENT_SECRET` | el `client_secret` |
 
 GitHub oculta estos valores en los logs y no se los pasa a workflows disparados desde forks.
 
-### 3. Primera corrida
+### 3. Carga inicial
 
-1. Pestaña **Actions → Ingesta → Run workflow**, con `todo`.
-2. Si termina en verde, ya hay datos. Desde ahí corre sola cada 15 minutos.
-3. Si falla, abrí el paso en rojo: el mensaje dice qué variable falta o qué devolvió la API (sin mostrar credenciales).
+En **Actions → Ingesta → Run workflow**, una corrida por línea:
 
-Mientras no lleguen las claves de la API Transporte, podés probar solo el clima con `weather-forecast`: eso valida la conexión con Neon.
+| task | parámetros |
+|---|---|
+| `weather-archive` | `start` = `2024-01-01`, `end` = ayer |
+| `trips` | `year` = `2024` |
+| `trips` | `year` = `2025` |
+| `trips` | `year` = `2026` (si ya está publicado; si no, falla con 404 y no pasa nada) |
+
+Desde ahí el clima se actualiza solo cada hora y los recorridos el día 3 de cada mes. Si una corrida falla, abrí el paso en rojo: el mensaje dice qué pasó.
 
 ### 4. Ver los datos
 
 En Neon, **SQL Editor**:
 
 ```sql
-SELECT feed, count(*), max(finished_at) FROM raw.ingestion_runs GROUP BY feed;
-SELECT count(*), count(DISTINCT station_id), max(last_reported) FROM raw.station_status;
+SELECT source_year, count(*), sum(departures), count(DISTINCT station_id)
+FROM raw.trips_hourly GROUP BY 1 ORDER BY 1;
+SELECT count(*), min(ts), max(ts) FROM raw.weather_hourly;
 SELECT pg_size_pretty(pg_database_size('ecobici'));
 ```
 
 ## Limitaciones conocidas
 
-- **Demoras:** GitHub no garantiza el horario de los workflows programados. Es normal que una corrida se atrase unos minutos o, en momentos de mucha carga, que se saltee. Los huecos quedan registrados en `raw.ingestion_runs` y el modelo trabaja con datos re-muestreados a 15 minutos, así que no es grave.
+- **Demoras:** GitHub no garantiza el horario de los workflows programados. Una corrida de clima atrasada o salteada no deja huecos: cada corrida trae también los últimos 7 días.
 - **60 días sin actividad:** en repos públicos GitHub desactiva los workflows programados si el repo pasa 60 días sin commits. Te avisa por mail y se reactivan con un clic en la pestaña Actions.
-- **IP de los runners:** los runners de GitHub corren fuera de Argentina. Si la API del GCBA bloqueara IPs extranjeras, la primera corrida lo va a mostrar (error de conexión o HTTP 403).

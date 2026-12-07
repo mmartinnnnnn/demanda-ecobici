@@ -129,3 +129,38 @@ def test_weather_archive_wins_over_forecast(conn2):
         "SELECT temperature_c, source, is_forecast FROM raw.weather_hourly"
     ).fetchone()
     assert row == (22.0, "archive", False)
+
+
+def test_trips_hourly_load_and_reload(conn2, tmp_path):
+    from ecobici.ingest.trips import load_trips_hourly
+
+    conn2.execute("TRUNCATE raw.trips_hourly")
+    conn2.commit()
+    header = (
+        "id_estacion_origen,fecha_origen_recorrido,nombre_estacion_origen,lat_estacion_origen,"
+        "long_estacion_origen,id_estacion_destino,fecha_destino_recorrido"
+    )
+    path = tmp_path / "r.csv"
+    path.write_text(
+        "\n".join(
+            [
+                header,
+                "2,2024-05-01 10:05:00,Retiro,-34.59,-58.37,3,2024-05-01 10:30:00",
+                "2,2024-05-01 10:45:00,Retiro,-34.59,-58.37,3,2024-05-01 11:10:00",
+                "3,2024-05-01 11:00:00,Plaza,-34.60,-58.40,2,2024-05-01 11:20:00",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    load_trips_hourly(conn2, path, 2024)
+    load_trips_hourly(conn2, path, 2024)  # idempotente
+    rows = conn2.execute(
+        "SELECT station_id, extract(hour FROM hour_start AT TIME ZONE 'UTC')::int, "
+        "departures, arrivals FROM raw.trips_hourly ORDER BY 1, 2"
+    ).fetchall()
+    assert rows == [("2", 13, 2, 0), ("2", 14, 0, 1), ("3", 13, 0, 1), ("3", 14, 1, 1)]
+    name = conn2.execute(
+        "SELECT name FROM raw.station_information WHERE station_id = '2'"
+    ).fetchone()[0]
+    assert name == "Retiro"

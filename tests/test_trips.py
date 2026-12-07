@@ -133,3 +133,47 @@ def test_zip_without_csv_fails(tmp_path):
         zf.writestr("leeme.txt", "hola")
     with pytest.raises(ValueError, match="ningún CSV"), open_trips_csv(path):
         pass
+
+
+# --- Metadata de estaciones y agregado por hora -------------------------------------------
+
+CSV_META = """id_estacion_origen,fecha_origen_recorrido,nombre_estacion_origen,direccion_estacion_origen,lat_estacion_origen,long_estacion_origen,id_estacion_destino,fecha_destino_recorrido,nombre_estacion_destino,lat_estacion_destino,long_estacion_destino,duracion_recorrido
+2BAEcobici,2024-01-15 18:05:00,002 - Retiro I,Av. Ramos Mejía 1300,-34.592,-58.3747,14BAEcobici,2024-01-15 18:55:00,014 - Pacifico,-34.577,-58.426,3000
+2BAEcobici,2024-01-15 18:40:00,002 - Retiro I,Av. Ramos Mejía 1300,0,0,14BAEcobici,2024-01-15 19:10:00,014 - Pacifico,-34.577,-58.426,1800
+14BAEcobici,2024-01-15 18:20:00,014 - Pacifico,,-34.577,-58.426,2BAEcobici,2024-01-15 18:30:00,002 - Retiro I,-34.592,-58.3747,600
+"""
+
+
+def test_station_metadata_is_parsed_and_bad_coords_dropped():
+    trips, _ = _rows(CSV_META)
+    first, second, _ = trips
+    assert first.origin.name == "002 - Retiro I"
+    assert first.origin.lat == -34.592 and first.origin.lon == -58.3747
+    assert first.dest.name == "014 - Pacifico"
+    # Coordenadas en 0: se descartan, el nombre se conserva.
+    assert second.origin.lat is None and second.origin.name == "002 - Retiro I"
+
+
+def test_aggregate_hourly_counts_departures_and_arrivals_in_utc():
+    from datetime import UTC
+
+    from ecobici.ingest.trips import aggregate_hourly
+
+    trips, _ = _rows(CSV_META)
+    agg = aggregate_hourly(trips)
+    h21 = datetime(2024, 1, 15, 21, tzinfo=UTC)  # 18 h en Buenos Aires
+    h22 = datetime(2024, 1, 15, 22, tzinfo=UTC)
+    assert agg.counts[("2", h21)] == [2, 1]  # 2 salidas, 1 llegada (18:30)
+    assert agg.counts[("14", h21)] == [1, 1]  # 1 salida (18:20), 1 llegada (18:55)
+    assert agg.counts[("14", h22)] == [0, 1]  # llegada 19:10
+    assert sum(d for d, _ in agg.counts.values()) == 3
+    assert sum(a for _, a in agg.counts.values()) == 3
+    assert agg.stations["2"].lat == -34.592  # se queda con la metadata completa
+    assert agg.stations["14"].name == "014 - Pacifico"
+
+
+def test_default_url_has_year():
+    from ecobici.ingest.trips import default_trips_url
+
+    url = default_trips_url(2025)
+    assert url.startswith("https://") and url.endswith("recorridos-realizados-2025.zip")

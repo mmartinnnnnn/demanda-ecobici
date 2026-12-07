@@ -17,11 +17,13 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+import httpx
+
 from ecobici import db
 from ecobici.config import ConfigError, Settings, db_dsn_from_env
 from ecobici.ingest.gbfs_client import GBFSClient, GBFSError
 from ecobici.ingest.load import load_station_information, load_station_status
-from ecobici.ingest.trips import download, load_trips_file
+from ecobici.ingest.trips import default_trips_url, download, load_trips_file, load_trips_hourly
 from ecobici.ingest.weather import OpenMeteoClient, WeatherError, load_weather
 
 log = logging.getLogger("ecobici.ingest")
@@ -52,11 +54,34 @@ def run(command: str, settings: Settings) -> int:
     raise ValueError(f"comando desconocido: {command}")
 
 
-def run_trips(dsn: str, year: int, file: Path | None, url: str | None, data_dir: Path) -> int:
-    path = file if file is not None else download(url, data_dir)  # type: ignore[arg-type]
+def run_trips(
+    dsn: str,
+    year: int,
+    file: Path | None = None,
+    url: str | None = None,
+    data_dir: Path = Path("data/raw"),
+    mode: str = "hourly",
+    skip_missing: bool = False,
+) -> int:
+    """Carga un año de recorridos. mode='hourly' guarda solo el agregado por estación y hora
+    (entra en una base chica); mode='raw' guarda además cada recorrido en raw.trips."""
+    if file is None:
+        url = url or default_trips_url(year)
+        try:
+            file = download(url, data_dir)
+        except httpx.HTTPStatusError as e:
+            if skip_missing and e.response.status_code == 404:
+                log.warning("recorridos %d: todavía no está publicado (%s)", year, url)
+                return 0
+            raise ValueError(f"no se pudo descargar {url}: HTTP {e.response.status_code}") from None
+        except httpx.HTTPError as e:
+            raise ValueError(f"no se pudo descargar {url}: {type(e).__name__}") from None
     with db.connect(dsn) as conn:
         db.migrate(conn)
-        return load_trips_file(conn, path, year).rows_loaded
+        stats = load_trips_hourly(conn, file, year)
+        if mode == "raw":
+            stats = load_trips_file(conn, file, year)
+        return stats.rows_loaded
 
 
 def run_weather_archive(dsn: str, start: date, end: date) -> int:
@@ -90,10 +115,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     trips = sub.add_parser("trips", help="carga un año de recorridos de BA Data")
     trips.add_argument("--year", type=int, required=True)
-    src = trips.add_mutually_exclusive_group(required=True)
+    src = trips.add_mutually_exclusive_group()
     src.add_argument("--file", type=Path, help="CSV o ZIP ya descargado")
-    src.add_argument("--url", help="URL https del archivo en BA Data")
+    src.add_argument("--url", help="URL https del archivo (por defecto, la de BA Data)")
     trips.add_argument("--data-dir", type=Path, default=Path("data/raw"))
+    trips.add_argument("--mode", choices=["hourly", "raw"], default="hourly")
+    trips.add_argument(
+        "--skip-missing",
+        action="store_true",
+        help="no fallar si el archivo del año todavía no está publicado (404)",
+    )
 
     wa = sub.add_parser("weather-archive", help="clima histórico horario")
     wa.add_argument("--start", type=_date, required=True)
@@ -112,7 +143,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in {"migrate", "status", "info"}:
             run(args.command, Settings.from_env())
         elif args.command == "trips":
-            run_trips(db_dsn_from_env(), args.year, args.file, args.url, args.data_dir)
+            run_trips(
+                db_dsn_from_env(),
+                args.year,
+                file=args.file,
+                url=args.url,
+                data_dir=args.data_dir,
+                mode=args.mode,
+                skip_missing=args.skip_missing,
+            )
         elif args.command == "weather-archive":
             run_weather_archive(db_dsn_from_env(), args.start, args.end)
         elif args.command == "weather-forecast":
