@@ -13,3 +13,9 @@ ecobici:
       sslmode: "{{ env_var('PGSSLMODE', 'prefer') }}"
       threads: 2
       connect_timeout: 20
+    # Copia local para entrenar: scripts/train.sh baja las tablas raw de Postgres a este
+    # archivo y corre el mismo proyecto dbt acá, sin sacar la tabla de features de Neon.
+    duckdb:
+      type: duckdb
+      path: "{{ env_var('DUCKDB_PATH', '../data/ecobici.duckdb') }}"
+      threads: 4

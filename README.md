@@ -11,7 +11,7 @@ Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos p�
 | 1. Ingesta | Recorridos de BA Data y clima de Open-Meteo a Postgres (Neon), programado con GitHub Actions o Airflow | ✅ |
 | 2. EDA | Estacionalidad, efecto lluvia, estaciones que se vacían o se llenan | ✅ |
 | 3. Features | Modelos dbt: staging, intermediate, marts, con tests anti-leakage | ✅ |
-| 4. Modelado | Baselines, XGBoost, validación temporal, MLflow | ⏳ |
+| 4. Modelado | Baselines, XGBoost, validación temporal, MLflow | ✅ |
 | 5. Serving | FastAPI en Docker | ⏳ |
 | 6. Dashboard | Streamlit | ⏳ |
 
@@ -90,6 +90,41 @@ ECOBICI_DB_DSN=postgresql://... ./scripts/dbt.sh build   # modelos + tests
 ```
 
 En GitHub Actions corre solo después de cada recarga de recorridos, o a mano con la task `dbt`. El CI lo prueba en cada PR contra un Postgres con datos sintéticos.
+
+## Modelo
+
+Seis modelos XGBoost (salidas y llegadas, a 1, 2 y 3 horas), objetivo Poisson porque el target es un conteo, comparados contra tres baselines:
+
+- **Persistencia:** lo que pasó en la última hora.
+- **Misma hora la semana pasada.**
+- **Promedio histórico** por estación, tipo de día (hábil, fin de semana, feriado) y hora. Es el baseline más difícil de ganar, y también entra al modelo como feature.
+
+**Validación temporal:** los últimos 3 meses completos son folds de test. Cada mes se predice con un modelo entrenado solo con datos anteriores (y cortado `h` horas antes, porque el target de la fila `t` es `t+h`). El promedio histórico también se recalcula por fold. Nunca se entrena con datos posteriores a los que se evalúan.
+
+**Por qué DuckDB:** el plan gratis de Neon permite 5 GB de egress por mes, y bajar la tabla de features ya armada (varios millones de filas por hora y estación) se lo comería. El entrenamiento baja solo las tablas crudas (~150 MB) y arma las features con **el mismo proyecto dbt** sobre DuckDB, dentro del runner. El CI verifica que los dos motores den lo mismo.
+
+```
+Neon (raw.*) ──COPY──► DuckDB ──dbt build --target duckdb──► fct_demand_features
+                                                               │
+                         backtest (baselines vs XGBoost) ◄─────┤
+                         modelo final ──► MLflow (registro "ecobici-demanda")
+```
+
+Corre en GitHub Actions el día 4 de cada mes (después de la recarga de recorridos), o a mano desde Actions → Entrenamiento. La tabla de métricas queda en el resumen de la corrida; el reporte, el modelo y la base de MLflow se bajan como artifact.
+
+```bash
+pip install -e ".[train]"
+ECOBICI_DB_DSN=postgresql://... ecobici-train export   # Postgres -> data/ecobici.duckdb
+ECOBICI_DB_DSN=postgresql://... ./scripts/dbt.sh build --target duckdb
+ecobici-train fit                                      # artifacts/metrics.md, artifacts/model/
+mlflow ui                                              # experimentos y modelo registrado
+```
+
+El modelo final usa la cantidad de árboles promedio que eligió el early stopping en el backtest, y se entrena con todos los datos. El bundle (`artifacts/model/`) guarda los boosters, los promedios históricos y el orden de las categorías de estación, y se carga sin MLflow con `DemandPredictor` (es lo que va a usar la API).
+
+### Resultados
+
+_Se completan con la primera corrida sobre los datos reales._
 
 ## Alternativa: Airflow en Docker
 

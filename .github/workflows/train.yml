@@ -1,0 +1,73 @@
+# Entrenamiento mensual (gratis): baja solo las tablas crudas de Neon (~150 MB, para no
+# gastar el egress del plan gratis), arma las features con dbt sobre DuckDB dentro del
+# runner y entrena baselines + XGBoost con validación temporal.
+#
+# Resultados: tabla de métricas en el resumen de la corrida, y como artifact descargable
+# el reporte, el modelo empaquetado y la base de MLflow (`mlflow ui` la abre en local).
+
+name: Entrenamiento
+
+on:
+  schedule:
+    - cron: "37 9 4 * *" # día 4, después de la recarga mensual de recorridos del día 3
+  workflow_dispatch:
+    inputs:
+      test_months:
+        description: Meses de backtest (folds)
+        default: "3"
+      n_estimators:
+        description: Máximo de árboles por modelo
+        default: "600"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: entrenamiento
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ECOBICI_DB_DSN: ${{ secrets.ECOBICI_DB_DSN }}
+      DUCKDB_PATH: ${{ github.workspace }}/data/ecobici.duckdb
+      MLFLOW_TRACKING_URI: sqlite:///${{ github.workspace }}/mlflow/mlflow.db
+      TEST_MONTHS: ${{ inputs.test_months || '3' }}
+      N_ESTIMATORS: ${{ inputs.n_estimators || '600' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install ".[train]"
+
+      - name: Exportar tablas crudas de Postgres a DuckDB
+        run: ecobici-train export
+
+      - name: dbt build sobre DuckDB (features y tests)
+        run: ./scripts/dbt.sh build --target duckdb
+
+      - name: Backtest, modelo final y registro en MLflow
+        run: |
+          mkdir -p mlflow
+          ecobici-train fit --test-months "$TEST_MONTHS" --n-estimators "$N_ESTIMATORS"
+
+      - name: Métricas en el resumen de la corrida
+        if: always()
+        run: |
+          if [ -f artifacts/metrics.md ]; then
+            cat artifacts/metrics.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: modelo-${{ github.run_number }}
+          path: |
+            artifacts/
+            mlflow/
+          retention-days: 90

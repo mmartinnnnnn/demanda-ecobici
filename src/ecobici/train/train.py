@@ -1,0 +1,301 @@
+"""Entrenamiento con validación temporal y registro en MLflow.
+
+Para cada tipo (salidas, llegadas) y horizonte (1, 2, 3 h):
+
+1. Validación temporal "expanding window": los últimos N meses completos son folds de
+   test; cada fold entrena con todo lo anterior a su primer día. Nunca se entrena con
+   datos posteriores a los que se evalúan.
+2. Baselines: persistencia (lo que pasó en la última hora), misma hora la semana pasada y
+   promedio histórico por estación × tipo de día × hora.
+3. XGBoost (objetivo Poisson, porque el target es un conteo) con early stopping sobre las
+   últimas dos semanas del período de entrenamiento.
+4. Modelo final entrenado con todos los datos y registrado en MLflow.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import mlflow
+import numpy as np
+import pandas as pd
+import xgboost as xgb
+
+from ecobici.train import data as D
+
+log = logging.getLogger(__name__)
+
+MODEL_NAME = "ecobici-demanda"
+
+
+@dataclass
+class TrainConfig:
+    duckdb_path: Path
+    output_dir: Path = Path("artifacts")
+    test_months: int = 3
+    max_train_rows: int | None = 3_000_000  # submuestreo aleatorio para acotar memoria y tiempo
+    n_estimators: int = 600
+    learning_rate: float = 0.08
+    max_depth: int = 8
+    min_child_weight: float = 5.0
+    subsample: float = 0.8
+    colsample_bytree: float = 0.8
+    early_stopping_rounds: int = 30
+    seed: int = 42
+    holidays_csv: Path = Path("dbt/seeds/feriados_ar.csv")
+    kinds: tuple[str, ...] = D.KINDS
+    horizons: tuple[int, ...] = D.HORIZONS
+    extra: dict = field(default_factory=dict)
+
+    def xgb_params(self) -> dict:
+        return {
+            "objective": "count:poisson",
+            "tree_method": "hist",
+            "learning_rate": self.learning_rate,
+            "max_depth": self.max_depth,
+            "min_child_weight": self.min_child_weight,
+            "subsample": self.subsample,
+            "colsample_bytree": self.colsample_bytree,
+            "max_cat_to_onehot": 1,
+            "eval_metric": "mae",
+            "seed": self.seed,
+            "nthread": -1,
+        }
+
+
+def load_holidays(path: Path) -> set:
+    if not path.exists():
+        log.warning("no encontré %s: los feriados no se usan en el calendario objetivo", path)
+        return set()
+    return set(pd.read_csv(path, parse_dates=["fecha"])["fecha"].dt.date)
+
+
+def metrics(y: np.ndarray, pred: np.ndarray) -> dict[str, float]:
+    err = pred - y
+    return {"mae": float(np.mean(np.abs(err))), "rmse": float(np.sqrt(np.mean(err**2)))}
+
+
+def month_starts(origin: pd.Series, n: int) -> list[pd.Timestamp]:
+    """Inicio (UTC) de los últimos n meses completos presentes en los datos."""
+    end = origin.max() + pd.Timedelta(hours=1)  # fin (exclusivo) de la última hora
+    local = origin.dt.tz_convert(D.BA_TZ).dt.tz_localize(None)
+    months = sorted(local.dt.to_period("M").unique())
+    complete = [m for m in months if (m + 1).start_time.tz_localize(D.BA_TZ) <= end]
+    chosen = complete[-n:]
+    return [m.start_time.tz_localize(D.BA_TZ).tz_convert("UTC") for m in chosen]
+
+
+def _fit(cfg: TrainConfig, train: pd.DataFrame, features: list[str]) -> xgb.Booster:
+    cutoff = train["origin_hour"].max() - pd.Timedelta(days=14)
+    fit_part, val_part = train[train["origin_hour"] < cutoff], train[train["origin_hour"] >= cutoff]
+    dtrain = xgb.DMatrix(fit_part[features], label=fit_part["y"], enable_categorical=True)
+    dval = xgb.DMatrix(val_part[features], label=val_part["y"], enable_categorical=True)
+    return xgb.train(
+        cfg.xgb_params(),
+        dtrain,
+        num_boost_round=cfg.n_estimators,
+        evals=[(dval, "val")],
+        early_stopping_rounds=cfg.early_stopping_rounds,
+        verbose_eval=False,
+    )
+
+
+def _predict(booster: xgb.Booster, frame: pd.DataFrame, features: list[str]) -> np.ndarray:
+    dm = xgb.DMatrix(frame[features], enable_categorical=True)
+    return booster.predict(dm, iteration_range=(0, booster.best_iteration + 1))
+
+
+def evaluate(cfg: TrainConfig, df: pd.DataFrame, holidays: set) -> pd.DataFrame:
+    """Backtest por folds. Devuelve una fila por (fold, tipo, horizonte, modelo)."""
+    features = D.model_features()
+    rows = []
+    folds = month_starts(df["origin_hour"], cfg.test_months)
+    for i, start in enumerate(folds):
+        end = (
+            folds[i + 1] if i + 1 < len(folds) else df["origin_hour"].max() + pd.Timedelta(hours=1)
+        )
+        label = start.tz_convert(D.BA_TZ).strftime("%Y-%m")
+        for kind in cfg.kinds:
+            for h in cfg.horizons:
+                t0 = time.time()
+                frame = D.horizon_frame(df, kind, h, holidays)
+                # El target de la fila t es t+h: se corta el train h horas antes del fold.
+                train = frame[frame["origin_hour"] < start - pd.Timedelta(hours=h)]
+                test = frame[(frame["origin_hour"] >= start) & (frame["origin_hour"] < end)]
+                hist = D.fit_hist_avg(train)
+                train = train.assign(hist_avg=D.apply_hist_avg(train, hist))
+                test = test.assign(hist_avg=D.apply_hist_avg(test, hist))
+                if cfg.max_train_rows and len(train) > cfg.max_train_rows:
+                    train = train.sample(cfg.max_train_rows, random_state=cfg.seed)
+                booster = _fit(cfg, train, features)
+                y = test["y"].to_numpy()
+                preds = {
+                    "persistencia": test[f"{kind}_lag0"].to_numpy(),
+                    "misma_hora_semana_pasada": test[f"{kind}_same_hour_1w"].to_numpy(),
+                    "promedio_historico": test["hist_avg"].to_numpy(),
+                    "xgboost": _predict(booster, test, features),
+                }
+                for model, p in preds.items():
+                    rows.append(
+                        {"fold": label, "kind": kind, "h": h, "model": model, "n": len(y)}
+                        | metrics(y, p)
+                        | {"rounds": booster.best_iteration + 1 if model == "xgboost" else None}
+                    )
+                log.info(
+                    "fold %s %s h%d: XGB MAE %.3f vs prom. hist. %.3f (%d filas test, %.0fs)",
+                    label,
+                    kind,
+                    h,
+                    rows[-1]["mae"],
+                    rows[-2]["mae"],
+                    len(y),
+                    time.time() - t0,
+                )
+    return pd.DataFrame(rows)
+
+
+def summarize(results: pd.DataFrame) -> pd.DataFrame:
+    """MAE y RMSE promedio de los folds, y mejora del XGBoost contra cada baseline."""
+    summary = results.groupby(["kind", "h", "model"])[["mae", "rmse"]].mean().reset_index()
+    xgb_mae = summary[summary["model"] == "xgboost"].set_index(["kind", "h"])["mae"]
+    summary["mejora_xgb_vs_modelo"] = summary.apply(
+        lambda r: 1 - xgb_mae.loc[(r["kind"], r["h"])] / r["mae"] if r["mae"] > 0 else np.nan,
+        axis=1,
+    )
+    return summary
+
+
+def markdown_report(summary: pd.DataFrame, results: pd.DataFrame) -> str:
+    names = {"dep": "Salidas", "arr": "Llegadas"}
+    models = ["persistencia", "misma_hora_semana_pasada", "promedio_historico", "xgboost"]
+    n_folds = results["fold"].nunique()
+    folds = ", ".join(sorted(results["fold"].unique()))
+    lines = [
+        "## Resultados del backtest",
+        "",
+        f"Validación temporal con {n_folds} {'fold mensual' if n_folds == 1 else 'folds mensuales'}"
+        f" ({folds}): cada mes se predice con un modelo entrenado solo con datos anteriores. "
+        "MAE en bicis por estación y hora (promedio de los folds; en negrita, el mejor).",
+        "",
+        "| Target | Horizonte | Persistencia | Misma hora sem. pasada | Promedio histórico "
+        "| XGBoost | Mejora vs prom. hist. |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for (kind, h), g in summary.groupby(["kind", "h"]):
+        m = g.set_index("model")
+        best = m.loc[models, "mae"].idxmin()
+        cells = [
+            f"**{m.loc[x, 'mae']:.3f}**" if x == best else f"{m.loc[x, 'mae']:.3f}" for x in models
+        ]
+        lines.append(
+            f"| {names[kind]} | {h} h | {' | '.join(cells)} | "
+            f"{m.loc['promedio_historico', 'mejora_xgb_vs_modelo']:+.1%} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def backtest_rounds(results: pd.DataFrame) -> dict[str, int]:
+    """Cantidad de árboles para el modelo final: la media de los folds del backtest."""
+    xgb_rows = results[results["model"] == "xgboost"]
+    means = xgb_rows.groupby(["kind", "h"])["rounds"].mean()
+    return {f"{kind}_h{h}": max(1, round(v)) for (kind, h), v in means.items()}
+
+
+def train_final(
+    cfg: TrainConfig,
+    df: pd.DataFrame,
+    holidays: set,
+    out: Path,
+    rounds: dict[str, int] | None = None,
+) -> dict:
+    """Entrena los modelos finales con todos los datos y guarda el bundle en `out`.
+
+    Si se pasan `rounds` (del backtest), se usan sin early stopping: así el último
+    tramo de datos también entra al entrenamiento.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    features = D.model_features()
+    manifest = {
+        "features": features,
+        "models": {},
+        "trained_until": str(df["origin_hour"].max()),
+        # XGBoost codifica las categorías por posición: la API tiene que usar el mismo orden.
+        "station_categories": [str(c) for c in df["station_id"].cat.categories],
+        "holidays": sorted(str(d) for d in holidays),
+    }
+    for kind in cfg.kinds:
+        for h in cfg.horizons:
+            frame = D.horizon_frame(df, kind, h, holidays)
+            hist = D.fit_hist_avg(frame)
+            frame = frame.assign(hist_avg=D.apply_hist_avg(frame, hist))
+            key = f"{kind}_h{h}"
+            if cfg.max_train_rows and len(frame) > cfg.max_train_rows:
+                frame = frame.sample(cfg.max_train_rows, random_state=cfg.seed)
+            if rounds and key in rounds:
+                dtrain = xgb.DMatrix(frame[features], label=frame["y"], enable_categorical=True)
+                booster = xgb.train(cfg.xgb_params(), dtrain, num_boost_round=rounds[key])
+                booster.set_attr(best_iteration=str(rounds[key] - 1))
+            else:
+                booster = _fit(cfg, frame, features)
+            booster.save_model(out / f"{key}.json")
+            hist.to_parquet(out / f"{key}_hist_avg.parquet", index=False)
+            manifest["models"][key] = {
+                "best_iteration": int(booster.best_iteration),
+                "importance_gain": {
+                    k: round(v, 2)
+                    for k, v in sorted(
+                        booster.get_score(importance_type="gain").items(),
+                        key=lambda kv: -kv[1],
+                    )[:15]
+                },
+            }
+            log.info("modelo final %s: %d árboles", key, booster.best_iteration + 1)
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+    return manifest
+
+
+def run(cfg: TrainConfig) -> dict:
+    t0 = time.time()
+    holidays = load_holidays(cfg.holidays_csv)
+    df = D.load_mart(cfg.duckdb_path)
+    log.info(
+        "mart: %d filas, %d estaciones, %s a %s",
+        len(df),
+        df["station_id"].nunique(),
+        df["origin_hour"].min(),
+        df["origin_hour"].max(),
+    )
+    cfg.output_dir.mkdir(parents=True, exist_ok=True)
+    mlflow.set_experiment("ecobici-demanda")
+    with mlflow.start_run(run_name="backtest-y-modelo-final") as run_:
+        params = {k: str(v) for k, v in asdict(cfg).items() if k not in ("extra",)}
+        mlflow.log_params(params | {"rows": len(df), "stations": df["station_id"].nunique()})
+
+        results = evaluate(cfg, df, holidays)
+        summary = summarize(results)
+        results.to_csv(cfg.output_dir / "backtest_folds.csv", index=False)
+        summary.to_csv(cfg.output_dir / "backtest_summary.csv", index=False)
+        report = markdown_report(summary, results)
+        (cfg.output_dir / "metrics.md").write_text(report, encoding="utf-8")
+        for r in summary.itertuples():
+            mlflow.log_metric(f"{r.kind}_h{r.h}_{r.model}_mae", r.mae)
+            mlflow.log_metric(f"{r.kind}_h{r.h}_{r.model}_rmse", r.rmse)
+        mlflow.log_artifacts(str(cfg.output_dir), artifact_path="reporte")
+
+        bundle = cfg.output_dir / "model"
+        manifest = train_final(cfg, df, holidays, bundle, backtest_rounds(results))
+        from ecobici.train.model import DemandModel
+
+        info = mlflow.pyfunc.log_model(
+            name="model",
+            python_model=DemandModel(),
+            artifacts={"bundle": str(bundle)},
+            registered_model_name=MODEL_NAME,
+        )
+        mlflow.log_metric("train_minutes", (time.time() - t0) / 60)
+        log.info("listo en %.1f min; run %s", (time.time() - t0) / 60, run_.info.run_id)
+    return {"report": report, "manifest": manifest, "model_uri": info.model_uri}

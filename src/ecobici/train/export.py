@@ -1,0 +1,81 @@
+"""Copia las tablas raw de Postgres (Neon) a un archivo DuckDB local.
+
+Baja solo los datos crudos, que pesan poco (unos 150 MB para dos años), y las features
+se arman en DuckDB con el mismo proyecto dbt. Así no se saca de Neon la tabla de
+features entera, que superaría rápido los 5 GB de transferencia gratis por mes.
+"""
+
+from __future__ import annotations
+
+import logging
+import tempfile
+from pathlib import Path
+
+import duckdb
+import psycopg
+
+log = logging.getLogger(__name__)
+
+# Tabla -> (columnas, tipos DuckDB). Los timestamps se exportan en UTC.
+TABLES: dict[str, list[tuple[str, str]]] = {
+    "trips_hourly": [
+        ("source_year", "INTEGER"),
+        ("station_id", "VARCHAR"),
+        ("hour_start", "TIMESTAMPTZ"),
+        ("departures", "INTEGER"),
+        ("arrivals", "INTEGER"),
+    ],
+    "station_information": [
+        ("station_id", "VARCHAR"),
+        ("name", "VARCHAR"),
+        ("lat", "DOUBLE"),
+        ("lon", "DOUBLE"),
+        ("capacity", "INTEGER"),
+        ("address", "VARCHAR"),
+    ],
+    "weather_hourly": [
+        ("ts", "TIMESTAMPTZ"),
+        ("temperature_c", "DOUBLE"),
+        ("apparent_temp_c", "DOUBLE"),
+        ("precipitation_mm", "DOUBLE"),
+        ("relative_humidity", "DOUBLE"),
+        ("wind_speed_kmh", "DOUBLE"),
+        ("weather_code", "INTEGER"),
+        ("is_forecast", "BOOLEAN"),
+    ],
+}
+
+
+def export_raw(dsn: str, duckdb_path: Path) -> dict[str, int]:
+    """Reemplaza el schema raw del archivo DuckDB con una copia de Postgres."""
+    duckdb_path.parent.mkdir(parents=True, exist_ok=True)
+    counts: dict[str, int] = {}
+    with (
+        psycopg.connect(dsn, connect_timeout=20) as pg,
+        duckdb.connect(str(duckdb_path)) as dd,
+        tempfile.TemporaryDirectory() as tmp,
+    ):
+        pg.execute("SET TIME ZONE 'UTC'")
+        dd.execute("SET TimeZone = 'UTC'")
+        dd.execute("CREATE SCHEMA IF NOT EXISTS raw")
+        for table, columns in TABLES.items():
+            names = ", ".join(c for c, _ in columns)
+            csv_path = Path(tmp) / f"{table}.csv"
+            with pg.cursor() as cur, csv_path.open("wb") as f:
+                # Tablas y columnas salen de TABLES (constantes del código).
+                sql = f"COPY (SELECT {names} FROM raw.{table}) TO STDOUT WITH (FORMAT csv, HEADER)"
+                with cur.copy(sql) as copy:
+                    for chunk in copy:
+                        f.write(chunk)
+            types = ", ".join(f"'{c}': '{t}'" for c, t in columns)
+            dd.execute(f"DROP TABLE IF EXISTS raw.{table}")
+            dd.execute(
+                f"CREATE TABLE raw.{table} AS SELECT * FROM read_csv(?, header = true, "
+                f"columns = {{{types}}})",
+                [str(csv_path)],
+            )
+            counts[table] = dd.execute(f"SELECT count(*) FROM raw.{table}").fetchone()[0]
+            log.info(
+                "raw.%s: %d filas (%.1f MB)", table, counts[table], csv_path.stat().st_size / 1e6
+            )
+    return counts
