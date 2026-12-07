@@ -42,7 +42,7 @@ git clone git@github-ecobici:<TU_USUARIO>/demanda-ecobici.git
 cd demanda-ecobici
 cp .env.example .env
 ./scripts/generate_secrets.sh   # pegá la salida en .env
-nano .env                       # completá BA_CLIENT_ID y BA_CLIENT_SECRET
+nano .env                       # BA_CLIENT_ID/SECRET son opcionales (solo feed GBFS)
 chmod 600 .env
 ```
 

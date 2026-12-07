@@ -1,86 +1,89 @@
 # demanda-ecobici
 
-¿Cuántas bicis va a haber disponibles en cada estación de Ecobici (Buenos Aires) dentro de 1 a 3 horas?
+¿Cuántas bicis van a salir y llegar a cada estación de Ecobici (Buenos Aires) en las próximas 1 a 3 horas?
 
-Proyecto de ML e ingeniería de datos de punta a punta: ingesta continua del feed GBFS oficial (programada con GitHub Actions, o con Airflow en Docker), features con dbt, modelos de series de tiempo (baseline y XGBoost con validación temporal y clima como variable exógena), registro en MLflow, API con FastAPI en Docker y dashboard en Streamlit.
+Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos públicos y servicios gratuitos: ingesta programada (GitHub Actions, o Airflow en Docker), features con dbt, modelos de series de tiempo (baseline y XGBoost con validación temporal y clima como variable exógena), registro en MLflow, API con FastAPI en Docker y dashboard en Streamlit.
 
 ## Estado
 
 | Fase | Contenido | Estado |
 |---|---|---|
-| 1. Ingesta | Cliente GBFS, Postgres, GitHub Actions cada 15 min (o Airflow) | ✅ |
-| 2. Históricos y clima | Recorridos de BA Data, Open-Meteo, EDA | ✅ |
+| 1. Ingesta | Recorridos de BA Data y clima de Open-Meteo a Postgres (Neon), programado con GitHub Actions o Airflow | ✅ |
+| 2. EDA | Estacionalidad, efecto lluvia, estaciones que se vacían o se llenan | ✅ |
 | 3. Features | Modelos dbt: staging, intermediate, marts | ⏳ |
 | 4. Modelado | Baselines, XGBoost, validación temporal, MLflow | ⏳ |
 | 5. Serving | FastAPI en Docker | ⏳ |
 | 6. Dashboard | Streamlit | ⏳ |
 
+## La pregunta y los datos
+
+El target es la **demanda por estación y hora**: salidas (bicis que se retiran) y llegadas (bicis que se devuelven), con horizonte de 1 a 3 horas. El flujo neto (llegadas − salidas) indica qué estaciones se van a vaciar o llenar, que es lo que importa para redistribuir bicis.
+
+- **Recorridos históricos:** dataset [`bicicletas-publicas`](https://data.buenosaires.gob.ar/dataset/bicicletas-publicas) de BA Data, un archivo por año con cada recorrido (unos 3 millones por año). Sin credenciales.
+- **Clima:** [Open-Meteo](https://open-meteo.com/), histórico horario (ERA5) y pronóstico, sin API key.
+
+Los recorridos se publican por año, no en tiempo real, así que el modelo se evalúa con backtesting sobre la historia (validación temporal). El clima sí cambia todos los días, y permite además un pronóstico "del día siguiente" con calendario y clima pronosticado.
+
 ## Arquitectura
 
 ```
-API Transporte GCBA (GBFS) ──┐  stationStatus cada 15 min · stationInformation diario
-Open-Meteo ──────────────────┤  clima cada hora
-                             ▼
-        GitHub Actions (cron) ──► ecobici-ingest ──► Postgres en Neon (plan gratis)
-                                                     raw.station_status
-                                                     raw.station_information
-                                                     raw.weather_hourly
-                                                     raw.ingestion_runs
-BA Data (recorridos, carga anual a mano) ──────────► raw.trips
+BA Data (recorridos, archivo anual) ──┐  día 3 de cada mes: recarga el año en curso y el anterior
+Open-Meteo (clima) ───────────────────┤  cada hora: pronóstico y últimos 7 días
+                                      ▼
+          GitHub Actions (cron) ──► ecobici-ingest ──► Postgres en Neon (plan gratis)
+                                                       raw.trips_hourly      salidas y llegadas por estación y hora
+                                                       raw.station_information
+                                                       raw.weather_hourly
 ```
 
-La ingesta corre gratis en GitHub Actions y escribe en un Postgres gratuito de Neon: no hace falta ninguna máquina prendida ([docs/ingesta-gratis.md](docs/ingesta-gratis.md)). La misma CLI corre también con Airflow en Docker (`docker-compose.yml`) para quien tenga un servidor ([docs/oracle-vm.md](docs/oracle-vm.md)).
+- **Entra en 1 GB:** los recorridos se agregan por estación y hora al cargarlos (~1,5 M filas por año en vez de ~3 M recorridos con todas sus columnas). Con `--mode raw` se guardan también los recorridos individuales, para una base local sin límite.
+- **Idempotente:** recargar un año reemplaza solo ese año, en una transacción. Si el archivo no tiene ninguna fila válida, no se toca lo que ya estaba.
+- **Tolerante a cambios de formato:** los archivos cambian entre años (nombres de columnas, ids de estación `2` o `2BAEcobici`, separador `,` o `;`, duración en segundos o `H:M:S`). El cargador normaliza todo y descarta filas sin fecha o estación de origen, y recorridos de más de 24 h.
+- **Estaciones:** nombre y coordenadas salen de los mismos recorridos.
+- **Clima:** un dato histórico nunca se pisa con un pronóstico.
 
-- **Idempotente:** `raw.station_status` tiene clave `(station_id, last_reported)`, así que reingestar el mismo snapshot no duplica filas.
-- **Tolerante a fallos:** reintentos con backoff ante 5xx o errores de red; una estación con datos inválidos se descarta sin cortar la corrida.
-- **Sin filtrar credenciales:** la API pide `client_id` y `client_secret` en la URL. El cliente nunca deja que esa URL llegue a una excepción o a un log.
-- **Observabilidad:** cada corrida queda en `raw.ingestion_runs` (filas recibidas y nuevas), lo que permite detectar huecos.
+Detalles y límites del plan gratis: [docs/ingesta-gratis.md](docs/ingesta-gratis.md).
 
-## Cargar históricos y clima (fase 2)
+## Cargar los datos
 
-No necesitan credenciales de la API Transporte. Se corren desde tu máquina contra el Postgres del compose:
+Con la ingesta en GitHub Actions, todo se dispara desde la pestaña **Actions → Ingesta → Run workflow**. Para la carga inicial:
+
+1. `weather-archive` con `start` = `2024-01-01` y `end` = ayer.
+2. `trips` con `year` = `2024`, y de nuevo con `2025` (y `2026` si ya está publicado).
+
+Lo mismo desde una terminal:
 
 ```bash
 pip install -e .
-export ECOBICI_DB_DSN=postgresql://ecobici:<ECOBICI_DB_PASSWORD>@localhost:5432/ecobici
+export ECOBICI_DB_DSN=postgresql://...      # Neon o el Postgres local
+ecobici-ingest weather-archive --start 2024-01-01 --end 2026-12-06
+ecobici-ingest trips --year 2024            # descarga de BA Data y agrega por hora
+ecobici-ingest trips --year 2025 --file data/raw/recorridos-realizados-2025.zip
 ```
 
+EDA:
+
 ```bash
-# 1. Recorridos: bajá el archivo del año desde https://data.buenosaires.gob.ar/dataset/bicicletas-publicas
-#    (o copiá su URL) y cargalo. Recargar un año reemplaza solo ese año.
-ecobici-ingest trips --year 2024 --file data/raw/recorridos-realizados-2024.zip
-ecobici-ingest trips --year 2024 --url https://<url-del-archivo-en-BA-Data>
-
-# 2. Clima histórico horario (Open-Meteo, sin API key)
-ecobici-ingest weather-archive --start 2023-01-01 --end 2024-12-31
-
-# 3. EDA
 pip install -e ".[analysis]"
 jupyter lab notebooks/01_eda.ipynb
 ```
 
-El pronóstico del clima se actualiza solo cada hora con el DAG `ecobici_weather`.
+## Alternativa: Airflow en Docker
 
-Los archivos de recorridos cambian de formato entre años (nombres de columnas, ids de estación como `2` o `2BAEcobici`, separador `,` o `;`, duración en segundos o `H:M:S`). El cargador normaliza todo y descarta filas sin fecha o estación de origen y recorridos de más de 24 h.
-
-## Correr en local
-
-Requisitos: Docker y credenciales de la [API Transporte](https://api-transporte.buenosaires.gob.ar/registro).
+Para quien tenga un servidor: `docker-compose.yml` levanta Postgres y Airflow 3 con los DAGs `ecobici_weather` (cada hora) y `ecobici_trips` (mensual). Ver [docs/oracle-vm.md](docs/oracle-vm.md).
 
 ```bash
 cp .env.example .env
-./scripts/generate_secrets.sh     # pegá la salida en .env y completá BA_CLIENT_ID / BA_CLIENT_SECRET
-docker compose up -d --build
+./scripts/generate_secrets.sh     # pegá la salida en .env
+docker compose up -d --build      # Airflow en http://localhost:8080
 ```
-
-Airflow queda en http://localhost:8080. Para la ingesta 24/7 sin servidor, ver [docs/ingesta-gratis.md](docs/ingesta-gratis.md).
 
 ## Desarrollo
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-pytest                    # tests unitarios
+pytest
 ruff check . && ruff format --check .
 
 # Tests de carga contra Postgres real
@@ -88,8 +91,6 @@ docker compose up -d postgres
 ECOBICI_TEST_DB_DSN=postgresql://ecobici:<pass>@localhost:5432/ecobici pytest -m integration
 ```
 
-## Datos
+## Opcional: feed en tiempo real
 
-- **Estado de estaciones:** feed GBFS de Ecobici en la API Transporte del GCBA (requiere registro gratuito).
-- **Recorridos históricos:** dataset `bicicletas-publicas` de [BA Data](https://data.buenosaires.gob.ar/).
-- **Clima:** [Open-Meteo](https://open-meteo.com/), histórico (ERA5) y pronóstico horario, sin API key.
+El repo incluye un cliente del feed GBFS de Ecobici (`ecobici-ingest status` / `info`), que da la disponibilidad de bicis en vivo. Necesita credenciales de la [API Transporte del GCBA](https://api-transporte.buenosaires.gob.ar/registro), que hoy no se están otorgando de forma confiable, así que no forma parte del pipeline principal.

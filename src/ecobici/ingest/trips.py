@@ -14,12 +14,13 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import os
 import re
 import zipfile
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -29,6 +30,14 @@ import psycopg
 log = logging.getLogger(__name__)
 
 BA_TZ = ZoneInfo("America/Argentina/Buenos_Aires")
+
+# Archivos anuales de BA Data (dataset "bicicletas-publicas"). Si cambia la ruta, se puede
+# pasar otra con --url o con la variable de entorno TRIPS_URL_TEMPLATE.
+TRIPS_URL_TEMPLATE = os.environ.get(
+    "TRIPS_URL_TEMPLATE",
+    "https://cdn.buenosaires.gob.ar/datosabiertos/datasets/transporte-y-obras-publicas/"
+    "bicicletas-publicas/recorridos-realizados-{year}.zip",
+)
 
 # Nombre normalizado -> posibles nombres de columna en los archivos (en minúsculas).
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
@@ -41,6 +50,15 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "user_id": ("id_usuario", "usuario_id"),
     "bike_model": ("modelo_bicicleta", "modelo"),
     "gender": ("genero", "género", "gender"),
+    # Metadata de estaciones: sin la API GBFS, es la única fuente de nombre y ubicación.
+    "origin_name": ("nombre_estacion_origen",),
+    "origin_address": ("direccion_estacion_origen",),
+    "origin_lat": ("lat_estacion_origen",),
+    "origin_lon": ("long_estacion_origen", "lon_estacion_origen"),
+    "dest_name": ("nombre_estacion_destino",),
+    "dest_address": ("direccion_estacion_destino",),
+    "dest_lat": ("lat_estacion_destino",),
+    "dest_lon": ("long_estacion_destino", "lon_estacion_destino"),
 }
 REQUIRED = ("started_at", "origin_station_id")
 
@@ -70,6 +88,16 @@ class Trip:
     user_id: str | None
     bike_model: str | None
     gender: str | None
+    origin: StationMeta | None = None
+    dest: StationMeta | None = None
+
+
+@dataclass(frozen=True)
+class StationMeta:
+    name: str | None
+    address: str | None
+    lat: float | None
+    lon: float | None
 
 
 @dataclass
@@ -136,6 +164,30 @@ def _clean(value: str | None) -> str | None:
     return value or None
 
 
+def _coord(value: str | None, lo: float, hi: float) -> float | None:
+    value = _clean(value)
+    if value is None:
+        return None
+    try:
+        x = float(value.replace(",", "."))
+    except ValueError:
+        return None
+    return x if lo <= x <= hi else None
+
+
+def _station_meta(row, get, prefix: str) -> StationMeta | None:
+    meta = StationMeta(
+        name=_clean(get(row, f"{prefix}_name")),
+        address=_clean(get(row, f"{prefix}_address")),
+        # Caja amplia alrededor de CABA: descarta coordenadas en 0 o con signo invertido.
+        lat=_coord(get(row, f"{prefix}_lat"), -35.0, -34.3),
+        lon=_coord(get(row, f"{prefix}_lon"), -58.8, -58.2),
+    )
+    if meta == StationMeta(None, None, None, None):
+        return None
+    return meta
+
+
 def resolve_columns(header: Iterable[str]) -> dict[str, str]:
     """Mapea nombres normalizados a los nombres reales del archivo."""
     by_lower = {h.strip().lower().lstrip("﻿"): h for h in header}
@@ -182,6 +234,8 @@ def parse_rows(reader: csv.DictReader, stats: LoadStats) -> Iterator[Trip]:
             user_id=_clean(get(row, "user_id")),
             bike_model=_clean(get(row, "bike_model")),
             gender=_clean(get(row, "gender")),
+            origin=_station_meta(row, get, "origin"),
+            dest=_station_meta(row, get, "dest"),
         )
 
 
@@ -274,3 +328,103 @@ def download(url: str, dest_dir: Path, *, timeout_s: float = 60.0) -> Path:
     tmp.replace(dest)
     log.info("descargado %s (%.1f MB)", dest.name, dest.stat().st_size / 1e6)
     return dest
+
+
+# --- Agregado por estación y hora --------------------------------------------------------
+
+
+@dataclass
+class HourlyAggregate:
+    """Salidas y llegadas por (estación, hora UTC) y la metadata vista de cada estación."""
+
+    counts: dict[tuple[str, datetime], list[int]] = field(default_factory=dict)
+    stations: dict[str, StationMeta] = field(default_factory=dict)
+
+    def add(self, trip: Trip) -> None:
+        dep_key = (trip.origin_station_id, _floor_hour(trip.started_at))
+        self.counts.setdefault(dep_key, [0, 0])[0] += 1
+        if trip.dest_station_id and trip.ended_at:
+            arr_key = (trip.dest_station_id, _floor_hour(trip.ended_at))
+            self.counts.setdefault(arr_key, [0, 0])[1] += 1
+        if trip.origin:
+            self._remember(trip.origin_station_id, trip.origin)
+        if trip.dest_station_id and trip.dest:
+            self._remember(trip.dest_station_id, trip.dest)
+
+    def _remember(self, station_id: str, meta: StationMeta) -> None:
+        # Nos quedamos con la primera metadata completa (nombre y coordenadas).
+        current = self.stations.get(station_id)
+        if current is None or (current.lat is None and meta.lat is not None):
+            self.stations[station_id] = meta
+
+
+def _floor_hour(dt: datetime) -> datetime:
+    return dt.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+
+
+def aggregate_hourly(trips: Iterable[Trip]) -> HourlyAggregate:
+    agg = HourlyAggregate()
+    for t in trips:
+        agg.add(t)
+    return agg
+
+
+COPY_HOURLY_SQL = """
+COPY raw.trips_hourly (source_year, station_id, hour_start, departures, arrivals) FROM STDIN
+"""
+
+# Las estaciones que aparecen en los recorridos completan raw.station_information.
+# Si la fila ya existe (por ejemplo, cargada desde el GBFS), solo se completan los vacíos.
+UPSERT_STATION_FROM_TRIPS = """
+INSERT INTO raw.station_information (station_id, name, lat, lon, address)
+VALUES (%(station_id)s, %(name)s, %(lat)s, %(lon)s, %(address)s)
+ON CONFLICT (station_id) DO UPDATE SET
+    name = coalesce(raw.station_information.name, EXCLUDED.name),
+    lat = coalesce(raw.station_information.lat, EXCLUDED.lat),
+    lon = coalesce(raw.station_information.lon, EXCLUDED.lon),
+    address = coalesce(raw.station_information.address, EXCLUDED.address)
+"""
+
+
+def load_trips_hourly(conn: psycopg.Connection, path: Path, year: int) -> LoadStats:
+    """Reemplaza en raw.trips_hourly el año `year` con el agregado del archivo.
+
+    No guarda los recorridos individuales: es el modo pensado para bases chicas (Neon gratis).
+    """
+    stats = LoadStats()
+    with open_trips_csv(path) as reader:
+        agg = aggregate_hourly(parse_rows(reader, stats))
+    stats.rows_loaded = stats.rows_read - stats.rows_skipped
+    if stats.rows_read and not agg.counts:
+        raise ValueError(f"{path.name}: ninguna fila válida, no se reemplaza el año {year}")
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute("DELETE FROM raw.trips_hourly WHERE source_year = %s", (year,))
+        with cur.copy(COPY_HOURLY_SQL) as copy:
+            for (station_id, hour), (dep, arr) in agg.counts.items():
+                copy.write_row((year, station_id, hour, dep, arr))
+        for station_id, meta in agg.stations.items():
+            if meta.name is None or meta.lat is None or meta.lon is None:
+                continue
+            cur.execute(
+                UPSERT_STATION_FROM_TRIPS,
+                {
+                    "station_id": station_id,
+                    "name": meta.name,
+                    "lat": meta.lat,
+                    "lon": meta.lon,
+                    "address": meta.address,
+                },
+            )
+    log.info(
+        "recorridos %d (agregado): %d leídas, %d válidas, %d filas estación-hora, %d estaciones",
+        year,
+        stats.rows_read,
+        stats.rows_loaded,
+        len(agg.counts),
+        len(agg.stations),
+    )
+    return stats
+
+
+def default_trips_url(year: int) -> str:
+    return TRIPS_URL_TEMPLATE.format(year=year)
