@@ -10,7 +10,7 @@ Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos p�
 |---|---|---|
 | 1. Ingesta | Recorridos de BA Data y clima de Open-Meteo a Postgres (Neon), programado con GitHub Actions o Airflow | ✅ |
 | 2. EDA | Estacionalidad, efecto lluvia, estaciones que se vacían o se llenan | ✅ |
-| 3. Features | Modelos dbt: staging, intermediate, marts | ⏳ |
+| 3. Features | Modelos dbt: staging, intermediate, marts, con tests anti-leakage | ✅ |
 | 4. Modelado | Baselines, XGBoost, validación temporal, MLflow | ⏳ |
 | 5. Serving | FastAPI en Docker | ⏳ |
 | 6. Dashboard | Streamlit | ⏳ |
@@ -67,6 +67,29 @@ EDA:
 pip install -e ".[analysis]"
 jupyter lab notebooks/01_eda.ipynb
 ```
+
+## Features (dbt)
+
+`dbt/` arma, sobre las tablas `raw.*`, la tabla de entrenamiento `marts.fct_demand_features`: una fila por estación y hora de origen *t*, con todo lo que se sabe al terminar esa hora y, como targets, las salidas y llegadas de *t+1*, *t+2* y *t+3*.
+
+```
+raw.trips_hourly ─► stg_trips_hourly ─► int_station_hours ─┐   grilla completa estación × hora (ceros explícitos)
+raw.weather_hourly ─► stg_weather ─────────────────────────┼─► fct_demand_features
+seeds/feriados_ar ─► stg_feriados ─► int_calendar ──────────┤   lags, promedios móviles, misma hora ayer
+raw.station_information ─► stg_stations ───────────────────┘   y la semana pasada, calendario, clima
+```
+
+- **Sin leakage:** todas las features usan horas ≤ *t*. La única excepción es el clima de las horas objetivo, que en el backtest es el observado (pronóstico perfecto) y en producción es el pronóstico de Open-Meteo. El test `assert_features_aligned_in_time` verifica, sobre una muestra, que cada lag y cada target coincidan con la hora que dicen representar (si se corre un lag una hora, falla).
+- **Conservación:** `assert_grid_preserves_totals` comprueba que la grilla no inventa ni pierde recorridos.
+- **Todo como vistas:** una tabla de features de ~7 M filas no entra en 1 GB, así que el costo se paga al leer, una vez por entrenamiento.
+- **Feriados:** seed generado con la librería `holidays` (Argentina, 2020–2027).
+
+```bash
+pip install -e ".[dbt]"
+ECOBICI_DB_DSN=postgresql://... ./scripts/dbt.sh build   # modelos + tests
+```
+
+En GitHub Actions corre solo después de cada recarga de recorridos, o a mano con la task `dbt`. El CI lo prueba en cada PR contra un Postgres con datos sintéticos.
 
 ## Alternativa: Airflow en Docker
 

@@ -1,0 +1,15 @@
+version: 2
+
+models:
+  - name: fct_demand_features
+    description: >
+      Features y targets por estación y hora de origen t. Las features usan solo horas
+      menores o iguales a t (más el clima de las horas objetivo, como pronóstico perfecto).
+      Targets: salidas y llegadas en t+1, t+2 y t+3.
+    columns:
+      - name: station_id
+        data_tests: [not_null]
+      - name: origin_hour
+        data_tests: [not_null]
+      - name: hour_of_day
+        data_tests: [not_null]

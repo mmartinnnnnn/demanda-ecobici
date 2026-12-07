@@ -1,0 +1,13 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    description: Tablas que carga `ecobici-ingest`.
+    tables:
+      - name: trips_hourly
+        description: Salidas y llegadas por estación y hora (UTC), una fila por archivo anual.
+      - name: station_information
+        description: Nombre y ubicación de las estaciones, tomados de los recorridos.
+      - name: weather_hourly
+        description: Clima horario (UTC) de Open-Meteo, histórico y pronóstico.
