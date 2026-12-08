@@ -37,10 +37,15 @@ class TrainConfig:
     duckdb_path: Path
     output_dir: Path = Path("artifacts")
     test_months: int = 3
-    max_train_rows: int | None = 3_000_000  # submuestreo aleatorio para acotar memoria y tiempo
-    n_estimators: int = 600
-    learning_rate: float = 0.08
+    # El XGBoost entrena con los últimos `train_months` meses, submuestreados a
+    # `max_train_rows` filas, para entrar en el tiempo de un runner gratis. El promedio
+    # histórico (baseline y feature) usa toda la historia.
+    train_months: int | None = 12
+    max_train_rows: int | None = 1_500_000
+    n_estimators: int = 400
+    learning_rate: float = 0.1
     max_depth: int = 8
+    max_bin: int = 128
     min_child_weight: float = 5.0
     subsample: float = 0.8
     colsample_bytree: float = 0.8
@@ -57,6 +62,7 @@ class TrainConfig:
             "tree_method": "hist",
             "learning_rate": self.learning_rate,
             "max_depth": self.max_depth,
+            "max_bin": self.max_bin,
             "min_child_weight": self.min_child_weight,
             "subsample": self.subsample,
             "colsample_bytree": self.colsample_bytree,
@@ -105,6 +111,16 @@ def _fit(cfg: TrainConfig, train: pd.DataFrame, features: list[str]) -> xgb.Boos
     )
 
 
+def _training_rows(cfg: TrainConfig, frame: pd.DataFrame) -> pd.DataFrame:
+    """Ventana de los últimos `train_months` meses, submuestreada a `max_train_rows`."""
+    if cfg.train_months:
+        since = frame["origin_hour"].max() - pd.DateOffset(months=cfg.train_months)
+        frame = frame[frame["origin_hour"] > since]
+    if cfg.max_train_rows and len(frame) > cfg.max_train_rows:
+        frame = frame.sample(cfg.max_train_rows, random_state=cfg.seed)
+    return frame
+
+
 def _predict(booster: xgb.Booster, frame: pd.DataFrame, features: list[str]) -> np.ndarray:
     dm = xgb.DMatrix(frame[features], enable_categorical=True)
     return booster.predict(dm, iteration_range=(0, booster.best_iteration + 1))
@@ -119,23 +135,21 @@ def evaluate(cfg: TrainConfig, df: pd.DataFrame, holidays: set) -> pd.DataFrame:
         raise ValueError(
             "no hay ningún mes completo para validar: hacen falta más datos o menos --test-months"
         )
-    for i, start in enumerate(folds):
-        end = (
-            folds[i + 1] if i + 1 < len(folds) else df["origin_hour"].max() + pd.Timedelta(hours=1)
-        )
-        label = start.tz_convert(D.BA_TZ).strftime("%Y-%m")
-        for kind in cfg.kinds:
-            for h in cfg.horizons:
+    last_end = df["origin_hour"].max() + pd.Timedelta(hours=1)
+    for kind in cfg.kinds:
+        for h in cfg.horizons:
+            frame = D.horizon_frame(df, kind, h, holidays)
+            for i, start in enumerate(folds):
                 t0 = time.time()
-                frame = D.horizon_frame(df, kind, h, holidays)
+                end = folds[i + 1] if i + 1 < len(folds) else last_end
+                label = start.tz_convert(D.BA_TZ).strftime("%Y-%m")
                 # El target de la fila t es t+h: se corta el train h horas antes del fold.
-                train = frame[frame["origin_hour"] < start - pd.Timedelta(hours=h)]
+                past = frame[frame["origin_hour"] < start - pd.Timedelta(hours=h)]
                 test = frame[(frame["origin_hour"] >= start) & (frame["origin_hour"] < end)]
-                hist = D.fit_hist_avg(train)
+                hist = D.fit_hist_avg(past)
+                train = _training_rows(cfg, past)
                 train = train.assign(hist_avg=D.apply_hist_avg(train, hist))
                 test = test.assign(hist_avg=D.apply_hist_avg(test, hist))
-                if cfg.max_train_rows and len(train) > cfg.max_train_rows:
-                    train = train.sample(cfg.max_train_rows, random_state=cfg.seed)
                 booster = _fit(cfg, train, features)
                 y = test["y"].to_numpy()
                 preds = {
@@ -236,10 +250,9 @@ def train_final(
         for h in cfg.horizons:
             frame = D.horizon_frame(df, kind, h, holidays)
             hist = D.fit_hist_avg(frame)
+            frame = _training_rows(cfg, frame)
             frame = frame.assign(hist_avg=D.apply_hist_avg(frame, hist))
             key = f"{kind}_h{h}"
-            if cfg.max_train_rows and len(frame) > cfg.max_train_rows:
-                frame = frame.sample(cfg.max_train_rows, random_state=cfg.seed)
             if rounds and key in rounds:
                 dtrain = xgb.DMatrix(frame[features], label=frame["y"], enable_categorical=True)
                 booster = xgb.train(cfg.xgb_params(), dtrain, num_boost_round=rounds[key])

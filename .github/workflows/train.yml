@@ -17,7 +17,10 @@ on:
         default: "3"
       n_estimators:
         description: Máximo de árboles por modelo
-        default: "600"
+        default: "400"
+      train_months:
+        description: Meses de historia para el XGBoost (0 = toda)
+        default: "12"
 
 permissions:
   contents: read
@@ -29,13 +32,14 @@ concurrency:
 jobs:
   train:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       ECOBICI_DB_DSN: ${{ secrets.ECOBICI_DB_DSN }}
       DUCKDB_PATH: ${{ github.workspace }}/data/ecobici.duckdb
       MLFLOW_TRACKING_URI: sqlite:///${{ github.workspace }}/mlflow/mlflow.db
       TEST_MONTHS: ${{ inputs.test_months || '3' }}
-      N_ESTIMATORS: ${{ inputs.n_estimators || '600' }}
+      N_ESTIMATORS: ${{ inputs.n_estimators || '400' }}
+      TRAIN_MONTHS: ${{ inputs.train_months || '12' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,7 +58,8 @@ jobs:
       - name: Backtest, modelo final y registro en MLflow
         run: |
           mkdir -p mlflow
-          ecobici-train fit --test-months "$TEST_MONTHS" --n-estimators "$N_ESTIMATORS"
+          ecobici-train fit --test-months "$TEST_MONTHS" --n-estimators "$N_ESTIMATORS" \
+            --train-months "$TRAIN_MONTHS"
 
       - name: Métricas en el resumen de la corrida
         if: always()

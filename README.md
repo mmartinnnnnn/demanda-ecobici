@@ -120,7 +120,7 @@ ecobici-train fit                                      # artifacts/metrics.md, a
 mlflow ui                                              # experimentos y modelo registrado
 ```
 
-El modelo final usa la cantidad de árboles promedio que eligió el early stopping en el backtest, y se entrena con todos los datos. El bundle (`artifacts/model/`) guarda los boosters, los promedios históricos y el orden de las categorías de estación, y se carga sin MLflow con `DemandPredictor` (es lo que va a usar la API).
+Para entrar en el tiempo de un runner gratis, el XGBoost entrena con los últimos 12 meses (submuestreados a 1,5 M filas); el promedio histórico usa toda la historia. El modelo final usa la cantidad de árboles promedio que eligió el early stopping en el backtest, y se entrena con todos los datos. El bundle (`artifacts/model/`) guarda los boosters, los promedios históricos y el orden de las categorías de estación, y se carga sin MLflow con `DemandPredictor` (es lo que va a usar la API).
 
 ### Resultados
 

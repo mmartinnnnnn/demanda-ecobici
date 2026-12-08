@@ -156,3 +156,11 @@ def test_month_starts_counts_month_ending_at_last_hour():
     hours = pd.Series(pd.date_range("2025-01-01 03:00", "2025-04-01 02:00", freq="h", tz="UTC"))
     starts = T.month_starts(hours, 2)
     assert [s.tz_convert(D.BA_TZ).month for s in starts] == [2, 3]
+
+
+def test_training_rows_keeps_recent_window_and_caps_rows(mart, tmp_path):
+    cfg = small_cfg(tmp_path)
+    cfg.train_months, cfg.max_train_rows = 1, 500
+    rows = T._training_rows(cfg, mart)
+    assert len(rows) == 500
+    assert rows["origin_hour"].min() > mart["origin_hour"].max() - pd.DateOffset(months=1)
