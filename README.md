@@ -110,7 +110,7 @@ Neon (raw.*) ──COPY──► DuckDB ──dbt build --target duckdb──►
                          modelo final ──► MLflow (registro "ecobici-demanda")
 ```
 
-Corre en GitHub Actions el día 4 de cada mes (después de la recarga de recorridos), o a mano desde Actions → Entrenamiento. La tabla de métricas queda en el resumen de la corrida; el reporte, el modelo y la base de MLflow se bajan como artifact.
+Corre en GitHub Actions el día 4 de cada mes, o a mano desde Actions → Entrenamiento. Antes de entrenar actualiza los recorridos y el clima en Neon, así que alcanza con correrlo una vez por mes aunque GitHub saltee los crons de Ingesta (pasa: en este repo nunca dispararon). La tabla de métricas queda en el resumen de la corrida; el reporte, el modelo y la base de MLflow se bajan como artifact.
 
 ```bash
 pip install -e ".[train]"

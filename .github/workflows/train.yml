@@ -1,5 +1,7 @@
-# Entrenamiento mensual (gratis): baja solo las tablas crudas de Neon (~150 MB, para no
-# gastar el egress del plan gratis), arma las features con dbt sobre DuckDB dentro del
+# Entrenamiento mensual (gratis). Primero actualiza los datos en Neon (recorridos del año
+# en curso y el anterior, y clima de los últimos 45 días), por si los crons de Ingesta no
+# corrieron: alcanza con correr este workflow a mano una vez por mes. Después baja solo las
+# tablas crudas de Neon (~150 MB, para no gastar el egress del plan gratis), arma las features con dbt sobre DuckDB dentro del
 # runner y entrena baselines + XGBoost con validación temporal.
 #
 # Resultados: tabla de métricas en el resumen de la corrida, y como artifact descargable
@@ -9,7 +11,7 @@ name: Entrenamiento
 
 on:
   schedule:
-    - cron: "37 9 4 * *" # día 4, después de la recarga mensual de recorridos del día 3
+    - cron: "37 9 4 * *" # día 4 de cada mes
   workflow_dispatch:
     inputs:
       test_months:
@@ -21,6 +23,10 @@ on:
       train_months:
         description: Meses de historia para el XGBoost (0 = toda)
         default: "12"
+      refresh_data:
+        description: Actualizar recorridos y clima antes de entrenar
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -30,7 +36,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  refresh:
+    if: github.event_name == 'schedule' || inputs.refresh_data
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Mismo grupo que el workflow Ingesta: nunca escriben las dos a la vez.
+    concurrency:
+      group: ingesta
+      cancel-in-progress: false
+    env:
+      ECOBICI_DB_DSN: ${{ secrets.ECOBICI_DB_DSN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install .
+      - name: Recorridos (año en curso y anterior)
+        run: |
+          year=$(date -u +%Y)
+          ecobici-ingest trips --year "$((year - 1))" --skip-missing
+          ecobici-ingest trips --year "$year" --skip-missing
+      - name: Clima (últimos 45 días y pronóstico)
+        run: |
+          ecobici-ingest weather-archive --start "$(date -u -d '45 days ago' +%F)" \
+            --end "$(date -u -d '2 days ago' +%F)"
+          ecobici-ingest weather-forecast
+
   train:
+    needs: refresh
+    # Corre también si la actualización se salteó (pero no si falló).
+    if: ${{ !cancelled() && (needs.refresh.result == 'success' || needs.refresh.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
