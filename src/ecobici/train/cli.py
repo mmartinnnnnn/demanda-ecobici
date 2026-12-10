@@ -25,8 +25,9 @@ def main(argv: list[str] | None = None) -> int:
     fit = sub.add_parser("fit")
     fit.add_argument("--output-dir", type=Path, default=Path("artifacts"))
     fit.add_argument("--test-months", type=int, default=3)
-    fit.add_argument("--max-train-rows", type=int, default=3_000_000)
-    fit.add_argument("--n-estimators", type=int, default=600)
+    fit.add_argument("--train-months", type=int, default=12, help="0: toda la historia")
+    fit.add_argument("--max-train-rows", type=int, default=1_500_000)
+    fit.add_argument("--n-estimators", type=int, default=400)
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -46,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         duckdb_path=args.duckdb,
         output_dir=args.output_dir,
         test_months=args.test_months,
+        train_months=args.train_months or None,
         max_train_rows=args.max_train_rows or None,
         n_estimators=args.n_estimators,
     )
