@@ -64,28 +64,59 @@ MART_COLUMNS = (
 )
 
 
-def load_mart(duckdb_path: Path) -> pd.DataFrame:
-    """Filas con una semana de historia y los tres targets definidos, en float32."""
-    cols = ", ".join(MART_COLUMNS)
+def load_mart(
+    duckdb_path: Path, memory_limit: str = "5GB", station_batch: int = 40
+) -> pd.DataFrame:
+    """Filas con una semana de historia y los tres targets definidos, en float32.
+
+    El mart es una cadena de vistas con funciones de ventana sobre millones de filas.
+    Para que entre en un runner gratis (16 GB): DuckDB tiene un tope de memoria y vuelca
+    a disco lo que no entra, castea a float32 en SQL y se lee por grupos de estaciones.
+    """
+    numeric = [c for c in MART_COLUMNS if c not in ("station_id", "origin_hour")]
+    select = ", ".join(
+        ["station_id::VARCHAR AS station_id", "origin_hour"]
+        + [f"{c}::FLOAT AS {c}" for c in numeric]
+    )
+    spill = Path(duckdb_path).with_suffix(".tmp")
     with duckdb.connect(str(duckdb_path), read_only=True) as con:
         con.execute("SET TimeZone = 'UTC'")
-        # Columnas de una lista fija del código, no de input externo.
-        df = con.execute(
-            f"""
-            SELECT {cols}
-            FROM marts.fct_demand_features
-            WHERE has_full_history
-              AND target_dep_h3 IS NOT NULL
-            ORDER BY origin_hour, station_id
-            """
-        ).df()
+        con.execute(f"SET memory_limit = '{memory_limit}'")
+        con.execute(f"SET temp_directory = '{spill}'")
+        con.execute("SET preserve_insertion_order = false")
+        stations = [
+            r[0]
+            for r in con.execute(
+                # De la tabla cruda: un DISTINCT sobre el mart lo calcularía entero.
+                "SELECT DISTINCT station_id::VARCHAR FROM raw.trips_hourly ORDER BY 1"
+            ).fetchall()
+        ]
+        parts = []
+        # Las ventanas del mart están particionadas por estación: de a grupos de estaciones,
+        # DuckDB empuja el filtro hasta las tablas crudas y cada consulta entra en memoria.
+        for i in range(0, len(stations), station_batch):
+            group = stations[i : i + station_batch]
+            # Columnas de una lista fija del código, no de input externo.
+            part = con.execute(
+                f"""
+                SELECT {select}
+                FROM marts.fct_demand_features
+                WHERE has_full_history
+                  AND target_dep_h3 IS NOT NULL
+                  AND station_id::VARCHAR IN (SELECT unnest(?::VARCHAR[]))
+                """,
+                [group],
+            ).df()
+            part["station_id"] = part["station_id"].astype("category")
+            parts.append(part)
+    df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=MART_COLUMNS)
+    del parts
+    df["station_id"] = df["station_id"].astype(str).astype("category")
     df["origin_hour"] = pd.to_datetime(df["origin_hour"], utc=True)
-    df["station_id"] = df["station_id"].astype("category")
-    for c in df.columns:
-        if c in ("station_id", "origin_hour"):
-            continue
+    for c in numeric:
         df[c] = df[c].astype(np.float32)
-    return df
+    df = df.sort_values(["origin_hour", "station_id"], ignore_index=True)
+    return df[MART_COLUMNS]
 
 
 def target_calendar(origin_hour: pd.Series, h: int, holidays: set) -> tuple[pd.Series, pd.Series]:
