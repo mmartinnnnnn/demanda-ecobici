@@ -18,4 +18,10 @@ ecobici:
     duckdb:
       type: duckdb
       path: "{{ env_var('DUCKDB_PATH', '../data/ecobici.duckdb') }}"
-      threads: 4
+      # De a un modelo o test por vez: DuckDB ya usa todos los núcleos en cada consulta, y
+      # con 4 en paralelo los tests pesados (joins sobre la grilla completa) se quedaban
+      # sin memoria en el runner de 16 GB. Con un límite explícito, lo que no entra va a disco.
+      threads: 1
+      settings:
+        memory_limit: "10GB"
+        preserve_insertion_order: false
