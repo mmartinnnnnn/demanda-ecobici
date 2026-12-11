@@ -150,6 +150,16 @@ Los recorridos se publican una vez por mes, así que el modelo de 1 a 3 horas so
 
 - Backtest con los mismos folds mensuales. Para no hacer trampa, el nivel de cada estación se calcula con datos de al menos 14 días antes de la hora pronosticada, como pasaría en producción, y el MAE se reporta también por días desde el último dato.
 - Lo entrena el mismo workflow Entrenamiento (`ecobici-train daily`), que publica el modelo junto con los datos del dashboard. Las métricas quedan en el resumen de la corrida.
+- Resultados (corrida del 11/12/2026, folds de septiembre a noviembre de 2026, MAE en bicis por estación y hora):
+
+| Target | Anticipación | Promedio histórico | XGBoost | Mejora |
+|---|---|---|---|---|
+| Salidas | 1 a 7 días | 0.766 | **0.738** | +3.7% |
+| Llegadas | 1 a 7 días | 0.752 | **0.724** | +3.8% |
+| Salidas | mes completo (1 a 31 días) | 0.766 | **0.753** | +1.8% |
+| Llegadas | mes completo (1 a 31 días) | 0.753 | **0.740** | +1.7% |
+
+  La ventaja se concentra en la primera semana, que es lo que muestra el dashboard, y se diluye a 3 o 4 semanas, cuando el nivel reciente de la estación ya no dice mucho. En noviembre XGBoost quedó algo por detrás del promedio histórico (0.819 contra 0.798 en salidas).
 - Es menos preciso que el de 1 a 3 horas (no sabe si hoy la estación viene más cargada que de costumbre), pero sirve para cualquier día futuro con pronóstico del clima.
 
 ## API
