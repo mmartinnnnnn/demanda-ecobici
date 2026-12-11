@@ -124,7 +124,22 @@ Para entrar en el tiempo de un runner gratis, el XGBoost entrena con los último
 
 ### Resultados
 
-_Se completan con la primera corrida sobre los datos reales._
+Corrida del 10/12/2026 sobre 9,8 M filas (416 estaciones, enero de 2024 a noviembre de 2026). Backtest con 3 folds mensuales (septiembre, octubre y noviembre de 2026); MAE en bicis por estación y hora, promedio de los folds. En negrita, el mejor.
+
+| Target | Horizonte | Persistencia | Misma hora sem. pasada | Promedio histórico | XGBoost | Mejora vs prom. hist. |
+|---|---|---|---|---|---|---|
+| Salidas | 1 h | 0.930 | 0.908 | 0.766 | **0.699** | +8.8% |
+| Salidas | 2 h | 0.999 | 0.908 | 0.767 | **0.726** | +5.3% |
+| Salidas | 3 h | 1.062 | 0.909 | 0.767 | **0.735** | +4.2% |
+| Llegadas | 1 h | 0.913 | 0.886 | 0.753 | **0.712** | +5.5% |
+| Llegadas | 2 h | 0.978 | 0.886 | 0.753 | **0.720** | +4.5% |
+| Llegadas | 3 h | 1.037 | 0.887 | 0.754 | **0.725** | +3.8% |
+
+- XGBoost le gana a los tres baselines en los seis targets y en cada fold.
+- La ventaja es mayor a 1 hora (lo que pasó recién todavía dice mucho) y se achica a 3 horas, donde el patrón histórico de la estación pesa más.
+- Persistencia es el peor baseline: la demanda por estación y hora es baja y ruidosa, así que copiar la última hora agrega ruido.
+- El clima de las horas objetivo es el observado (un "pronóstico perfecto"). En producción se usaría el pronóstico de Open-Meteo, así que el error real sería algo mayor.
+- Entrenamiento completo en GitHub Actions: 37 minutos.
 
 ## Alternativa: Airflow en Docker
 
