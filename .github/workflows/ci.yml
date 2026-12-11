@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev,train]"
+      - run: pip install -e ".[dev,train,api]"
       - run: ruff check . && ruff format --check .
       - run: pytest -v
         env:
@@ -67,3 +67,16 @@ jobs:
           ecobici-train export
           ./scripts/dbt.sh build --target duckdb
           ecobici-train fit --test-months 1 --n-estimators 20 --max-train-rows 200000
+      # La imagen de la API, con el modelo y los datos recién generados montados.
+      - name: API en Docker (build y prueba)
+        run: |
+          docker build -f docker/api.Dockerfile -t ecobici-api .
+          docker run -d --name api -p 127.0.0.1:8000:8000 \
+            -v "$PWD/artifacts/model:/srv/model:ro" -v "$PWD/data:/srv/data:ro" ecobici-api
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/health && break; sleep 2; done
+          echo
+          curl -fsS http://127.0.0.1:8000/stations | python -c "import json,sys; d=json.load(sys.stdin); print(len(d), 'estaciones'); assert d"
+          curl -fsS http://127.0.0.1:8000/forecast | python -c "import json,sys; d=json.load(sys.stdin); print(d['origin_hour'], len(d['stations']), 'estaciones'); assert d['stations']"
+      - name: Logs de la API
+        if: failure()
+        run: docker logs api || true

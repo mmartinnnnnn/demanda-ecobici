@@ -12,7 +12,7 @@ Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos p�
 | 2. EDA | Estacionalidad, efecto lluvia, estaciones que se vacían o se llenan | ✅ |
 | 3. Features | Modelos dbt: staging, intermediate, marts, con tests anti-leakage | ✅ |
 | 4. Modelado | Baselines, XGBoost, validación temporal, MLflow | ✅ |
-| 5. Serving | FastAPI en Docker | ⏳ |
+| 5. Serving | FastAPI en Docker | ✅ |
 | 6. Dashboard | Streamlit | ⏳ |
 
 ## La pregunta y los datos
@@ -140,6 +140,39 @@ Corrida del 10/12/2026 sobre 9,8 M filas (416 estaciones, enero de 2024 a noviem
 - Persistencia es el peor baseline: la demanda por estación y hora es baja y ruidosa, así que copiar la última hora agrega ruido.
 - El clima de las horas objetivo es el observado (un "pronóstico perfecto"). En producción se usaría el pronóstico de Open-Meteo, así que el error real sería algo mayor.
 - Entrenamiento completo en GitHub Actions: 37 minutos.
+
+## API
+
+FastAPI con el modelo de la última corrida de Entrenamiento. Documentación interactiva en `/docs`.
+
+| Endpoint | Qué devuelve |
+|---|---|
+| `GET /health` | Estado, modelos cargados, hasta cuándo se entrenó y rango de datos |
+| `GET /stations` | Estaciones con nombre y coordenadas |
+| `GET /forecast?hour=...` | Salidas y llegadas pronosticadas a 1, 2 y 3 h para todas las estaciones |
+| `GET /forecast/{station_id}?hour=...` | Lo mismo para una estación |
+
+`hour` es la hora de origen (ISO 8601, por defecto la última con datos). Como los recorridos se publican con retraso, sirve también para el pasado: si los datos ya tienen lo que pasó en las horas pronosticadas, la respuesta lo incluye (`actual_departures`, `actual_arrivals`), así se puede comparar.
+
+```text
+GET /forecast/14?hour=2026-11-20T08:00:00-03:00   (valores ilustrativos)
+{"station_id": "14", "origin_hour": "2026-11-20T11:00:00Z",
+ "horizons": [{"hours_ahead": 1, "target_hour": "2026-11-20T12:00:00Z",
+               "departures": 3.4, "arrivals": 2.9, "actual_departures": 4.0, "actual_arrivals": 3.0}, ...]}
+```
+
+**Sin gastar Neon:** la API lee las features del mismo archivo DuckDB del entrenamiento, con las mismas vistas dbt. Para una hora alcanza con 9 días de recorridos: las vistas crudas filtran por las variables de sesión `since`, `until` y `stations` antes de armar la grilla y las ventanas, y los límites de actividad de cada estación salen de toda la historia. El resultado es idéntico al del mart completo (verificado) y cada consulta tarda décimas de segundo.
+
+**Imagen liviana:** el extra `api` instala solo DuckDB, pandas, XGBoost y FastAPI (sin dbt ni MLflow). El modelo y los datos se montan como volúmenes, así la misma imagen sirve cada modelo nuevo. El CI construye la imagen y la prueba en cada PR con un modelo entrenado sobre datos sintéticos.
+
+```bash
+./scripts/get_model.sh                                # último modelo y datos (requiere gh)
+docker compose -f docker-compose.api.yml up --build   # http://127.0.0.1:8000/docs
+
+# o sin Docker
+pip install -e ".[api]"
+ECOBICI_MODEL_DIR=artifacts/model DUCKDB_PATH=data/ecobici.duckdb ecobici-api
+```
 
 ## Alternativa: Airflow en Docker
 

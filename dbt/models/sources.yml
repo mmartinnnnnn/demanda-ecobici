@@ -11,3 +11,9 @@ sources:
         description: Nombre y ubicación de las estaciones, tomados de los recorridos.
       - name: weather_hourly
         description: Clima horario (UTC) de Open-Meteo, histórico y pronóstico.
+      - name: station_activity
+        description: >-
+          Solo en DuckDB (la crea `ecobici-train export`): primera y última hora con
+          recorridos de cada estación, sobre toda la historia, recortadas al rango de las
+          variables de sesión `since` y `until` si están definidas. Así la API puede armar el
+          mart de unos pocos días sin que cambie la grilla de cada estación.
