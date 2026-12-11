@@ -114,3 +114,11 @@ jobs:
             artifacts/
             mlflow/
           retention-days: 90
+
+      # Datos para la API (scripts/get_model.sh): el DuckDB con tablas crudas y vistas dbt.
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: datos-api-${{ github.run_number }}
+          path: data/ecobici.duckdb
+          retention-days: 30

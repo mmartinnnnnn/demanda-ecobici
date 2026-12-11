@@ -1,0 +1,15 @@
+# API de pronóstico. Antes, bajar el último modelo y los datos: ./scripts/get_model.sh
+#   docker compose -f docker-compose.api.yml up --build
+#   http://127.0.0.1:8000/docs
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    image: demanda-ecobici/api:latest
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./artifacts/model:/srv/model:ro
+      - ./data:/srv/data:ro
+    restart: unless-stopped

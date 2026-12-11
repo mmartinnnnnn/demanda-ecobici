@@ -47,8 +47,10 @@ TABLES: dict[str, list[tuple[str, str]]] = {
 
 
 # Las tablas se guardan en raw_data y dbt lee vistas en raw. La vista de recorridos filtra
-# por la variable de sesión `stations` (si está definida): así el entrenamiento arma el
-# mart de a grupos de estaciones y el filtro se aplica antes de la grilla y las ventanas.
+# por variables de sesión, si están definidas: `stations` (lista de ids), `since` y
+# `until` (rango de horas). Así el entrenamiento arma el mart de a grupos de estaciones,
+# y la API solo los días que necesita, con el filtro aplicado antes de la grilla y las
+# ventanas. Sin variables, las vistas devuelven todo (dbt build y tests).
 STATION_FILTERED = {"trips_hourly"}
 
 
@@ -58,8 +60,10 @@ def create_raw_views(dd: duckdb.DuckDBPyConnection) -> None:
         where = ""
         if table in STATION_FILTERED:
             where = (
-                " WHERE getvariable('stations') IS NULL"
-                " OR list_contains(getvariable('stations'), station_id)"
+                " WHERE (getvariable('stations') IS NULL"
+                " OR list_contains(getvariable('stations'), station_id))"
+                " AND (getvariable('since') IS NULL OR hour_start >= getvariable('since'))"
+                " AND (getvariable('until') IS NULL OR hour_start <= getvariable('until'))"
             )
         # Archivos de versiones anteriores tenían tablas (no vistas) en raw.
         kind = dd.execute(
@@ -70,6 +74,32 @@ def create_raw_views(dd: duckdb.DuckDBPyConnection) -> None:
         if kind and kind[0] == "BASE TABLE":
             dd.execute(f"DROP TABLE raw.{table}")
         dd.execute(f"CREATE OR REPLACE VIEW raw.{table} AS SELECT * FROM raw_data.{table}{where}")
+    # Límites de actividad de cada estación sobre toda la historia, recortados a since/until.
+    dd.execute(
+        """
+        CREATE OR REPLACE VIEW raw.station_activity AS
+        SELECT station_id, first_hour, last_hour
+        FROM (
+            SELECT
+                station_id,
+                greatest(min(hour_start), coalesce(getvariable('since'), min(hour_start)))
+                    AS first_hour,
+                least(max(hour_start), coalesce(getvariable('until'), max(hour_start)))
+                    AS last_hour
+            FROM raw_data.trips_hourly
+            WHERE getvariable('stations') IS NULL
+               OR list_contains(getvariable('stations'), station_id)
+            GROUP BY station_id
+        )
+        WHERE first_hour <= last_hour
+        """
+    )
+
+
+def refresh_views(duckdb_path: Path) -> None:
+    """Recrea las vistas raw de un archivo ya exportado (sin volver a bajar los datos)."""
+    with duckdb.connect(str(duckdb_path)) as dd:
+        create_raw_views(dd)
 
 
 def export_raw(dsn: str, duckdb_path: Path) -> dict[str, int]:

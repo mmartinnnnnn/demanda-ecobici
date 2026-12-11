@@ -2,9 +2,16 @@
 -- Cada estación cubre desde su primera hasta su última hora con actividad, así una
 -- estación que abrió o cerró a mitad de período no suma ceros falsos.
 with bounds as (
+{%- if target.type == 'duckdb' %}
+    -- En DuckDB los recorridos pueden venir filtrados por fecha (API): los límites de cada
+    -- estación salen de toda la historia, recortados a ese rango (ver sources.yml).
+    select station_id, first_hour, last_hour
+    from {{ source('raw', 'station_activity') }}
+{%- else %}
     select station_id, min(hour_start) as first_hour, max(hour_start) as last_hour
     from {{ ref('stg_trips_hourly') }}
     group by station_id
+{%- endif %}
 ),
 
 grid as (

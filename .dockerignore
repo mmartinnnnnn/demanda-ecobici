@@ -1,0 +1,16 @@
+.git
+.github
+**/__pycache__
+*.pyc
+.venv
+.env
+data/
+artifacts/
+mlruns/
+mlflow.db
+notebooks/
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+docs/
+tests/

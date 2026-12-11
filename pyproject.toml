@@ -32,6 +32,15 @@ train = [
     "xgboost>=2.1",
     "mlflow>=2.16,<4",
 ]
+# Solo lo que necesita la API para servir (sin dbt ni MLflow): imagen Docker liviana.
+api = [
+    "duckdb>=1.1",
+    "pandas>=2.2",
+    "pyarrow>=15",
+    "xgboost>=2.1",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+]
 analysis = [
     "pandas>=2.2",
     "matplotlib>=3.9",
@@ -42,6 +51,7 @@ analysis = [
 [project.scripts]
 ecobici-ingest = "ecobici.ingest.cli:main"
 ecobici-train = "ecobici.train.cli:main"
+ecobici-api = "ecobici.api.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ecobici"]
@@ -60,7 +70,8 @@ select = ["E", "F", "I", "B", "UP", "S"]
 ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S105", "S106", "E501"]
+"tests/*" = ["S105", "S106", "E501", "S608"]
 "scripts/*" = ["S311"]
 # SQL armado solo con nombres de tablas y columnas constantes del código.
 "src/ecobici/train/*" = ["S608"]
+"src/ecobici/api/features.py" = ["S608"]

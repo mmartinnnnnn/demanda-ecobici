@@ -306,7 +306,7 @@ def run(cfg: TrainConfig) -> dict:
 
         bundle = cfg.output_dir / "model"
         manifest = train_final(cfg, df, holidays, bundle, backtest_rounds(results))
-        from ecobici.train.model import DemandModel
+        from ecobici.train.pyfunc import DemandModel
 
         info = mlflow.pyfunc.log_model(
             name="model",

@@ -22,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("export")
+    sub.add_parser("views", help="recrea las vistas raw de un DuckDB ya exportado")
     fit = sub.add_parser("fit")
     fit.add_argument("--output-dir", type=Path, default=Path("artifacts"))
     fit.add_argument("--test-months", type=int, default=3)
@@ -39,6 +40,12 @@ def main(argv: list[str] | None = None) -> int:
         except ConfigError as e:
             logging.getLogger("ecobici.train").error("%s", e)
             return 1
+        return 0
+
+    if args.command == "views":
+        from ecobici.train.export import refresh_views
+
+        refresh_views(args.duckdb)
         return 0
 
     from ecobici.train.train import TrainConfig, run

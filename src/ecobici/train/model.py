@@ -1,4 +1,4 @@
-"""Modelo empaquetado para MLflow (pyfunc) y para la API.
+"""Modelo empaquetado: lo usan la API y el wrapper de MLflow (pyfunc.py).
 
 Recibe filas con el esquema de marts.fct_demand_features y devuelve, por fila, las
 salidas y llegadas pronosticadas para t+1, t+2 y t+3.
@@ -10,7 +10,6 @@ import json
 from datetime import date
 from pathlib import Path
 
-import mlflow.pyfunc
 import numpy as np
 import pandas as pd
 import xgboost as xgb
@@ -69,11 +68,3 @@ class DemandPredictor:
             )
             out[f"pred_{kind}_h{h}"] = pred
         return out
-
-
-class DemandModel(mlflow.pyfunc.PythonModel):
-    def load_context(self, context) -> None:
-        self.predictor = DemandPredictor(Path(context.artifacts["bundle"]))
-
-    def predict(self, context, model_input: pd.DataFrame, params=None) -> pd.DataFrame:
-        return self.predictor.predict(model_input)
