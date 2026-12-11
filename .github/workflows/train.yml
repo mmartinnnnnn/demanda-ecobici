@@ -102,12 +102,19 @@ jobs:
           ecobici-train fit --test-months "$TEST_MONTHS" --n-estimators "$N_ESTIMATORS" \
             --train-months "$TRAIN_MONTHS"
 
+      # Modelo por día y hora para la pestaña "Próximos días" del dashboard (no usa
+      # recorridos recientes, solo calendario, clima y el patrón de cada estación).
+      - name: Modelo de los próximos días
+        run: ecobici-train daily --test-months "$TEST_MONTHS" --n-estimators "$N_ESTIMATORS"
+
       - name: Métricas en el resumen de la corrida
         if: always()
         run: |
-          if [ -f artifacts/metrics.md ]; then
-            cat artifacts/metrics.md >> "$GITHUB_STEP_SUMMARY"
-          fi
+          for f in artifacts/metrics.md artifacts/dashboard/daily_metrics.md; do
+            if [ -f "$f" ]; then
+              cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()

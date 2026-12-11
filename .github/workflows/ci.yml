@@ -67,6 +67,7 @@ jobs:
           ecobici-train export
           ./scripts/dbt.sh build --target duckdb
           ecobici-train fit --test-months 1 --n-estimators 20 --max-train-rows 200000
+          ecobici-train daily --test-months 1 --n-estimators 20
       # La imagen de la API, con el modelo y los datos recién generados montados.
       - name: API en Docker (build y prueba)
         run: |
