@@ -23,6 +23,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("export")
     sub.add_parser("views", help="recrea las vistas raw de un DuckDB ya exportado")
+    daily = sub.add_parser("daily", help="modelo por día y hora (pronóstico de próximos días)")
+    daily.add_argument("--output-dir", type=Path, default=Path("artifacts/dashboard"))
+    daily.add_argument("--test-months", type=int, default=3)
+    daily.add_argument("--n-estimators", type=int, default=400)
     fit = sub.add_parser("fit")
     fit.add_argument("--output-dir", type=Path, default=Path("artifacts"))
     fit.add_argument("--test-months", type=int, default=3)
@@ -46,6 +50,22 @@ def main(argv: list[str] | None = None) -> int:
         from ecobici.train.export import refresh_views
 
         refresh_views(args.duckdb)
+        return 0
+
+    if args.command == "daily":
+        from ecobici.daily.train import DailyConfig
+        from ecobici.daily.train import run as run_daily
+
+        print(
+            run_daily(
+                DailyConfig(
+                    duckdb_path=args.duckdb,
+                    output_dir=args.output_dir,
+                    test_months=args.test_months,
+                    n_estimators=args.n_estimators,
+                )
+            )
+        )
         return 0
 
     from ecobici.train.train import TrainConfig, run

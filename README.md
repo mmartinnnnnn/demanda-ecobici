@@ -1,6 +1,6 @@
 # demanda-ecobici
 
-¿Cuántas bicis van a salir y llegar a cada estación de Ecobici (Buenos Aires) en las próximas 1 a 3 horas?
+¿Cuántas bicis van a salir y llegar a cada estación de Ecobici (Buenos Aires) en las próximas 1 a 3 horas? ¿Y en cada hora de los próximos 7 días?
 
 Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos públicos y servicios gratuitos: ingesta programada (GitHub Actions, o Airflow en Docker), features con dbt, modelos de series de tiempo (baseline y XGBoost con validación temporal y clima como variable exógena), registro en MLflow, API con FastAPI en Docker y dashboard en Streamlit (publicado gratis en Streamlit Community Cloud).
 
@@ -16,6 +16,7 @@ Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos p�
 | 4. Modelado | Baselines, XGBoost, validación temporal, MLflow | ✅ |
 | 5. Serving | FastAPI en Docker | ✅ |
 | 6. Dashboard | Streamlit | ✅ |
+| 7. Próximos días | Modelo por día y hora con el pronóstico del clima, pronóstico a 7 días en el dashboard | ✅ |
 
 ## La pregunta y los datos
 
@@ -143,6 +144,14 @@ Corrida del 10/12/2026 sobre 9,8 M filas (416 estaciones, enero de 2024 a noviem
 - El clima de las horas objetivo es el observado (un "pronóstico perfecto"). En producción se usaría el pronóstico de Open-Meteo, así que el error real sería algo mayor.
 - Entrenamiento completo en GitHub Actions: 37 minutos.
 
+### Próximos días
+
+Los recorridos se publican una vez por mes, así que el modelo de 1 a 3 horas solo puede evaluarse sobre el pasado. Para pronosticar hacia adelante hay un segundo modelo (`ecobici.daily`) que no usa lo que pasó en las últimas horas: solo calendario (hora, día de la semana, feriados, mes), clima de la hora (en producción, el pronóstico de Open-Meteo), la ubicación de la estación, su promedio histórico para ese tipo de día y hora, y su nivel de uso en los 28 días previos al último dato.
+
+- Backtest con los mismos folds mensuales. Para no hacer trampa, el nivel de cada estación se calcula con datos de al menos 14 días antes de la hora pronosticada, como pasaría en producción, y el MAE se reporta también por días desde el último dato.
+- Lo entrena el mismo workflow Entrenamiento (`ecobici-train daily`), que publica el modelo junto con los datos del dashboard. Las métricas quedan en el resumen de la corrida.
+- Es menos preciso que el de 1 a 3 horas (no sabe si hoy la estación viene más cargada que de costumbre), pero sirve para cualquier día futuro con pronóstico del clima.
+
 ## API
 
 FastAPI con el modelo de la última corrida de Entrenamiento. Documentación interactiva en `/docs`.
@@ -178,13 +187,14 @@ ECOBICI_MODEL_DIR=artifacts/model DUCKDB_PATH=data/ecobici.duckdb ecobici-api
 
 ## Dashboard
 
-Streamlit, en tres pestañas:
+Streamlit, en cuatro pestañas:
 
+- **Próximos días:** pronóstico por hora de los próximos 7 días para toda la red y para cada estación, calculado al abrir la página con el pronóstico del clima de Open-Meteo (gratis, sin clave) y el modelo por día y hora.
 - **Resultados:** MAE de XGBoost y de los tres baselines por target y horizonte, con la mejora sobre el promedio histórico.
 - **Mapa:** las estaciones de Buenos Aires con el pronóstico de una hora elegida (tamaño y color según la demanda pronosticada) y, al pasar el mouse, lo que pasó de verdad.
 - **Por estación:** serie horaria de lo real contra XGBoost y el promedio histórico, para los días elegidos del último mes evaluado.
 
-**Gratis y sin credenciales:** el workflow Entrenamiento publica los datos del dashboard (unos pocos MB: métricas, predicciones vs. real del último mes del backtest y estaciones) en el release [`dashboard-latest`](../../releases/tag/dashboard-latest) del repo. El dashboard los baja de ahí, así que corre en [Streamlit Community Cloud](https://streamlit.io/cloud) sin base de datos ni secretos, y se actualiza solo con cada entrenamiento.
+**Gratis y sin credenciales:** el workflow Entrenamiento publica los datos del dashboard (unos pocos MB: métricas, predicciones vs. real del último mes del backtest, estaciones y el modelo de próximos días) en el release [`dashboard-latest`](../../releases/tag/dashboard-latest) del repo. El dashboard los baja de ahí, así que corre en [Streamlit Community Cloud](https://streamlit.io/cloud) sin base de datos ni secretos, y se actualiza solo con cada entrenamiento.
 
 ```bash
 pip install -r dashboard/requirements.txt

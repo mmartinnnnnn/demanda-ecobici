@@ -48,6 +48,7 @@ dashboard = [
     "pyarrow>=15",
     "altair>=5",
     "pydeck>=0.9",
+    "xgboost>=2.1",
 ]
 analysis = [
     "pandas>=2.2",
@@ -83,3 +84,4 @@ ignore = ["S101"]
 # SQL armado solo con nombres de tablas y columnas constantes del código.
 "src/ecobici/train/*" = ["S608"]
 "src/ecobici/api/features.py" = ["S608"]
+"src/ecobici/daily/train.py" = ["S608"]
