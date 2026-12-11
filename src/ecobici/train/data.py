@@ -65,7 +65,7 @@ MART_COLUMNS = (
 
 
 def load_mart(
-    duckdb_path: Path, memory_limit: str = "5GB", station_batch: int = 40
+    duckdb_path: Path, memory_limit: str = "5GB", station_batch: int = 20
 ) -> pd.DataFrame:
     """Filas con una semana de historia y los tres targets definidos, en float32.
 
@@ -88,14 +88,15 @@ def load_mart(
             r[0]
             for r in con.execute(
                 # De la tabla cruda: un DISTINCT sobre el mart lo calcularía entero.
-                "SELECT DISTINCT station_id::VARCHAR FROM raw.trips_hourly ORDER BY 1"
+                "SELECT DISTINCT station_id::VARCHAR FROM raw_data.trips_hourly ORDER BY 1"
             ).fetchall()
         ]
         parts = []
-        # Las ventanas del mart están particionadas por estación: de a grupos de estaciones,
-        # DuckDB empuja el filtro hasta las tablas crudas y cada consulta entra en memoria.
+        # De a grupos de estaciones: la vista raw.trips_hourly filtra por la variable
+        # `stations` (ver export.py), así cada consulta arma una grilla chica.
         for i in range(0, len(stations), station_batch):
             group = stations[i : i + station_batch]
+            con.execute("SET VARIABLE stations = ?::VARCHAR[]", [group])
             # Columnas de una lista fija del código, no de input externo.
             part = con.execute(
                 f"""
@@ -103,9 +104,7 @@ def load_mart(
                 FROM marts.fct_demand_features
                 WHERE has_full_history
                   AND target_dep_h3 IS NOT NULL
-                  AND station_id::VARCHAR IN (SELECT unnest(?::VARCHAR[]))
-                """,
-                [group],
+                """
             ).df()
             part["station_id"] = part["station_id"].astype("category")
             parts.append(part)

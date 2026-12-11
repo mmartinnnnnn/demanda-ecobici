@@ -46,8 +46,34 @@ TABLES: dict[str, list[tuple[str, str]]] = {
 }
 
 
+# Las tablas se guardan en raw_data y dbt lee vistas en raw. La vista de recorridos filtra
+# por la variable de sesión `stations` (si está definida): así el entrenamiento arma el
+# mart de a grupos de estaciones y el filtro se aplica antes de la grilla y las ventanas.
+STATION_FILTERED = {"trips_hourly"}
+
+
+def create_raw_views(dd: duckdb.DuckDBPyConnection) -> None:
+    dd.execute("CREATE SCHEMA IF NOT EXISTS raw")
+    for table in TABLES:
+        where = ""
+        if table in STATION_FILTERED:
+            where = (
+                " WHERE getvariable('stations') IS NULL"
+                " OR list_contains(getvariable('stations'), station_id)"
+            )
+        # Archivos de versiones anteriores tenían tablas (no vistas) en raw.
+        kind = dd.execute(
+            "SELECT table_type FROM information_schema.tables "
+            "WHERE table_schema = 'raw' AND table_name = ?",
+            [table],
+        ).fetchone()
+        if kind and kind[0] == "BASE TABLE":
+            dd.execute(f"DROP TABLE raw.{table}")
+        dd.execute(f"CREATE OR REPLACE VIEW raw.{table} AS SELECT * FROM raw_data.{table}{where}")
+
+
 def export_raw(dsn: str, duckdb_path: Path) -> dict[str, int]:
-    """Reemplaza el schema raw del archivo DuckDB con una copia de Postgres."""
+    """Reemplaza las tablas raw del archivo DuckDB con una copia de Postgres."""
     duckdb_path.parent.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {}
     with (
@@ -57,7 +83,7 @@ def export_raw(dsn: str, duckdb_path: Path) -> dict[str, int]:
     ):
         pg.execute("SET TIME ZONE 'UTC'")
         dd.execute("SET TimeZone = 'UTC'")
-        dd.execute("CREATE SCHEMA IF NOT EXISTS raw")
+        dd.execute("CREATE SCHEMA IF NOT EXISTS raw_data")
         for table, columns in TABLES.items():
             names = ", ".join(c for c, _ in columns)
             csv_path = Path(tmp) / f"{table}.csv"
@@ -68,14 +94,15 @@ def export_raw(dsn: str, duckdb_path: Path) -> dict[str, int]:
                     for chunk in copy:
                         f.write(chunk)
             types = ", ".join(f"'{c}': '{t}'" for c, t in columns)
-            dd.execute(f"DROP TABLE IF EXISTS raw.{table}")
+            dd.execute(f"DROP TABLE IF EXISTS raw_data.{table}")
             dd.execute(
-                f"CREATE TABLE raw.{table} AS SELECT * FROM read_csv(?, header = true, "
+                f"CREATE TABLE raw_data.{table} AS SELECT * FROM read_csv(?, header = true, "
                 f"columns = {{{types}}})",
                 [str(csv_path)],
             )
-            counts[table] = dd.execute(f"SELECT count(*) FROM raw.{table}").fetchone()[0]
+            counts[table] = dd.execute(f"SELECT count(*) FROM raw_data.{table}").fetchone()[0]
             log.info(
                 "raw.%s: %d filas (%.1f MB)", table, counts[table], csv_path.stat().st_size / 1e6
             )
+        create_raw_views(dd)
     return counts
