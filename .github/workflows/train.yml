@@ -67,6 +67,9 @@ jobs:
 
   train:
     needs: refresh
+    # contents: write solo para publicar el release del dashboard.
+    permissions:
+      contents: write
     # Corre también si la actualización se salteó (pero no si falló).
     if: ${{ !cancelled() && (needs.refresh.result == 'success' || needs.refresh.result == 'skipped') }}
     runs-on: ubuntu-latest
@@ -122,3 +125,20 @@ jobs:
           name: datos-api-${{ github.run_number }}
           path: data/ecobici.duckdb
           retention-days: 30
+
+      # Datos del dashboard en un release público: Streamlit Community Cloud los baja sin
+      # credenciales. Se reemplazan en cada corrida (el tag queda en el commit entrenado).
+      - name: Publicar datos del dashboard
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=dashboard-latest
+          notes="Datos del dashboard: corrida ${{ github.run_number }} de Entrenamiento ($(date -u +%F))."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --notes "$notes"
+          else
+            gh release create "$tag" --title "Datos del dashboard" --notes "$notes" \
+              --latest=false --target "$GITHUB_SHA"
+          fi
+          gh release upload "$tag" artifacts/dashboard/* --clobber

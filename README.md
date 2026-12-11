@@ -2,7 +2,7 @@
 
 ¿Cuántas bicis van a salir y llegar a cada estación de Ecobici (Buenos Aires) en las próximas 1 a 3 horas?
 
-Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos públicos y servicios gratuitos: ingesta programada (GitHub Actions, o Airflow en Docker), features con dbt, modelos de series de tiempo (baseline y XGBoost con validación temporal y clima como variable exógena), registro en MLflow, API con FastAPI en Docker y dashboard en Streamlit.
+Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos públicos y servicios gratuitos: ingesta programada (GitHub Actions, o Airflow en Docker), features con dbt, modelos de series de tiempo (baseline y XGBoost con validación temporal y clima como variable exógena), registro en MLflow, API con FastAPI en Docker y dashboard en Streamlit (publicado gratis en Streamlit Community Cloud).
 
 ## Estado
 
@@ -13,7 +13,7 @@ Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos p�
 | 3. Features | Modelos dbt: staging, intermediate, marts, con tests anti-leakage | ✅ |
 | 4. Modelado | Baselines, XGBoost, validación temporal, MLflow | ✅ |
 | 5. Serving | FastAPI en Docker | ✅ |
-| 6. Dashboard | Streamlit | ⏳ |
+| 6. Dashboard | Streamlit | ✅ |
 
 ## La pregunta y los datos
 
@@ -173,6 +173,24 @@ docker compose -f docker-compose.api.yml up --build   # http://127.0.0.1:8000/do
 pip install -e ".[api]"
 ECOBICI_MODEL_DIR=artifacts/model DUCKDB_PATH=data/ecobici.duckdb ecobici-api
 ```
+
+## Dashboard
+
+Streamlit, en tres pestañas:
+
+- **Resultados:** MAE de XGBoost y de los tres baselines por target y horizonte, con la mejora sobre el promedio histórico.
+- **Mapa:** las estaciones de Buenos Aires con el pronóstico de una hora elegida (tamaño y color según la demanda pronosticada) y, al pasar el mouse, lo que pasó de verdad.
+- **Por estación:** serie horaria de lo real contra XGBoost y el promedio histórico, para los días elegidos del último mes evaluado.
+
+**Gratis y sin credenciales:** el workflow Entrenamiento publica los datos del dashboard (unos pocos MB: métricas, predicciones vs. real del último mes del backtest y estaciones) en el release [`dashboard-latest`](../../releases/tag/dashboard-latest) del repo. El dashboard los baja de ahí, así que corre en [Streamlit Community Cloud](https://streamlit.io/cloud) sin base de datos ni secretos, y se actualiza solo con cada entrenamiento.
+
+```bash
+pip install -r dashboard/requirements.txt
+streamlit run dashboard/streamlit_app.py                                      # datos del release
+DASHBOARD_DATA=artifacts/dashboard streamlit run dashboard/streamlit_app.py   # datos locales
+```
+
+Para publicarlo: en Streamlit Community Cloud, *Create app* → este repo, rama `main`, archivo `dashboard/streamlit_app.py`.
 
 ## Alternativa: Airflow en Docker
 

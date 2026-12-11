@@ -126,8 +126,17 @@ def _predict(booster: xgb.Booster, frame: pd.DataFrame, features: list[str]) -> 
     return booster.predict(dm, iteration_range=(0, booster.best_iteration + 1))
 
 
-def evaluate(cfg: TrainConfig, df: pd.DataFrame, holidays: set) -> pd.DataFrame:
-    """Backtest por folds. Devuelve una fila por (fold, tipo, horizonte, modelo)."""
+def evaluate(
+    cfg: TrainConfig,
+    df: pd.DataFrame,
+    holidays: set,
+    last_fold_predictions: list[pd.DataFrame] | None = None,
+) -> pd.DataFrame:
+    """Backtest por folds. Devuelve una fila por (fold, tipo, horizonte, modelo).
+
+    Si se pasa `last_fold_predictions`, agrega ahí las predicciones del último fold por
+    estación y hora objetivo (real, XGBoost y promedio histórico), para el dashboard.
+    """
     features = D.model_features()
     rows = []
     folds = month_starts(df["origin_hour"], cfg.test_months)
@@ -158,6 +167,24 @@ def evaluate(cfg: TrainConfig, df: pd.DataFrame, holidays: set) -> pd.DataFrame:
                     "promedio_historico": test["hist_avg"].to_numpy(),
                     "xgboost": _predict(booster, test, features),
                 }
+                if last_fold_predictions is not None and i == len(folds) - 1:
+                    last_fold_predictions.append(
+                        pd.DataFrame(
+                            {
+                                "station_id": test["station_id"].astype(str).to_numpy(),
+                                "target_hour": (
+                                    test["origin_hour"] + pd.Timedelta(hours=h)
+                                ).to_numpy(),
+                                "kind": kind,
+                                "h": np.int8(h),
+                                "actual": y.astype(np.float32),
+                                "xgboost": preds["xgboost"].astype(np.float32),
+                                "promedio_historico": preds["promedio_historico"].astype(
+                                    np.float32
+                                ),
+                            }
+                        )
+                    )
                 for model, p in preds.items():
                     rows.append(
                         {"fold": label, "kind": kind, "h": h, "model": model, "n": len(y)}
@@ -215,6 +242,48 @@ def markdown_report(summary: pd.DataFrame, results: pd.DataFrame) -> str:
             f"{m.loc['promedio_historico', 'mejora_xgb_vs_modelo']:+.1%} |"
         )
     return "\n".join(lines) + "\n"
+
+
+def export_dashboard(
+    out: Path,
+    results: pd.DataFrame,
+    summary: pd.DataFrame,
+    last_fold: list[pd.DataFrame],
+    df: pd.DataFrame,
+) -> None:
+    """Archivos chicos para el dashboard: métricas y predicciones vs. real del último mes."""
+    out.mkdir(parents=True, exist_ok=True)
+    results.drop(columns=["rounds"], errors="ignore").to_csv(
+        out / "backtest_folds.csv", index=False
+    )
+    summary.to_csv(out / "backtest_summary.csv", index=False)
+    if last_fold:
+        preds = pd.concat(last_fold, ignore_index=True)
+        for c in ("station_id", "kind"):
+            preds[c] = preds[c].astype("category")
+        for c in ("actual", "xgboost", "promedio_historico"):
+            preds[c] = preds[c].round(3)
+        preds.to_parquet(out / "predictions.parquet", index=False, compression="zstd")
+    meta = {
+        "data_from": str(df["origin_hour"].min()),
+        "data_until": str(df["origin_hour"].max()),
+        "stations": int(df["station_id"].nunique()),
+        "rows": len(df),
+        "folds": sorted(results["fold"].unique().tolist()),
+    }
+    (out / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
+def export_stations(out: Path, duckdb_path: Path) -> None:
+    """Nombre y coordenadas de las estaciones, para el mapa del dashboard."""
+    import duckdb
+
+    with duckdb.connect(str(duckdb_path), read_only=True) as con:
+        stations = con.execute(
+            "SELECT station_id::VARCHAR AS station_id, name, lat, lon "
+            "FROM raw_data.station_information"
+        ).df()
+    stations.to_csv(out / "stations.csv", index=False)
 
 
 def backtest_rounds(results: pd.DataFrame) -> dict[str, int]:
@@ -293,8 +362,11 @@ def run(cfg: TrainConfig) -> dict:
         params = {k: str(v) for k, v in asdict(cfg).items() if k not in ("extra",)}
         mlflow.log_params(params | {"rows": len(df), "stations": df["station_id"].nunique()})
 
-        results = evaluate(cfg, df, holidays)
+        last_fold: list[pd.DataFrame] = []
+        results = evaluate(cfg, df, holidays, last_fold)
         summary = summarize(results)
+        export_dashboard(cfg.output_dir / "dashboard", results, summary, last_fold, df)
+        export_stations(cfg.output_dir / "dashboard", cfg.duckdb_path)
         results.to_csv(cfg.output_dir / "backtest_folds.csv", index=False)
         summary.to_csv(cfg.output_dir / "backtest_summary.csv", index=False)
         report = markdown_report(summary, results)
