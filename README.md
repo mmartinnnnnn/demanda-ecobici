@@ -4,6 +4,8 @@
 
 Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos públicos y servicios gratuitos: ingesta programada (GitHub Actions, o Airflow en Docker), features con dbt, modelos de series de tiempo (baseline y XGBoost con validación temporal y clima como variable exógena), registro en MLflow, API con FastAPI en Docker y dashboard en Streamlit (publicado gratis en Streamlit Community Cloud).
 
+**Dashboard en vivo:** [https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/](https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/)
+
 ## Estado
 
 | Fase | Contenido | Estado |
@@ -190,7 +192,7 @@ streamlit run dashboard/streamlit_app.py                                      # 
 DASHBOARD_DATA=artifacts/dashboard streamlit run dashboard/streamlit_app.py   # datos locales
 ```
 
-Para publicarlo: en Streamlit Community Cloud, *Create app* → este repo, rama `main`, archivo `dashboard/streamlit_app.py`.
+Publicado en [https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/](https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/). Para publicar otra copia: en Streamlit Community Cloud, *Create app* → este repo, rama `main`, archivo `dashboard/streamlit_app.py`.
 
 ## Alternativa: Airflow en Docker
 
