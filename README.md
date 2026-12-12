@@ -6,6 +6,8 @@ Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos p�
 
 **Dashboard en vivo:** [https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/](https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/)
 
+**Presentación:** [recorrido por la arquitectura, el sistema y las tecnologías, fase por fase](docs/presentacion/arquitectura-del-tp.pdf) (PDF, 30 diapositivas).
+
 ## Estado
 
 | Fase | Contenido | Estado |
