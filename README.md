@@ -1,14 +1,21 @@
 # demanda-ecobici
 
+**[Ver el dashboard en vivo](https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/)** (si está dormido, tocá "Yes, get this app back up!").
+
+[![Dashboard: pronóstico de salidas por hora en toda la red](docs/img/dashboard.png)](https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/)
+
+**Resultado principal:** XGBoost reduce el MAE entre 3,8% y 8,8% frente al promedio histórico (el baseline más difícil) en el pronóstico a 1, 2 y 3 horas. 416 estaciones, 9,8 M de filas, backtest con validación temporal, tests y CI. [Ver tabla completa](#resultados).
+
+**Stack:** Python · PostgreSQL (Neon) · dbt · DuckDB · XGBoost · MLflow · FastAPI · Docker · Streamlit · GitHub Actions
+
 ¿Cuántas bicis van a salir y llegar a cada estación de Ecobici (Buenos Aires) en las próximas 1 a 3 horas? ¿Y en cada hora de los próximos 7 días?
 
 Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos públicos y servicios gratuitos: ingesta programada (GitHub Actions, o Airflow en Docker), features con dbt, modelos de series de tiempo (baseline y XGBoost con validación temporal y clima como variable exógena), registro en MLflow, API con FastAPI en Docker y dashboard en Streamlit (publicado gratis en Streamlit Community Cloud).
 
-**Dashboard en vivo:** [https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/](https://demanda-ecobici-95euftxkwwdw8gmnngoxmk.streamlit.app/)
-
 **Presentación:** [recorrido por la arquitectura, el sistema y las tecnologías, fase por fase](docs/presentacion/arquitectura-del-tp.pdf) (PDF, 30 diapositivas).
 
-## Estado
+<details>
+<summary>Fases del proyecto</summary>
 
 | Fase | Contenido | Estado |
 |---|---|---|
@@ -19,6 +26,8 @@ Proyecto de ML e ingeniería de datos de punta a punta, armado solo con datos p�
 | 5. Serving | FastAPI en Docker | ✅ |
 | 6. Dashboard | Streamlit | ✅ |
 | 7. Próximos días | Modelo por día y hora con el pronóstico del clima, pronóstico a 7 días en el dashboard | ✅ |
+
+</details>
 
 ## La pregunta y los datos
 
@@ -115,7 +124,7 @@ Neon (raw.*) ──COPY──► DuckDB ──dbt build --target duckdb──►
                          modelo final ──► MLflow (registro "ecobici-demanda")
 ```
 
-Corre en GitHub Actions el día 4 de cada mes, o a mano desde Actions → Entrenamiento. Antes de entrenar actualiza los recorridos y el clima en Neon, así que alcanza con correrlo una vez por mes aunque GitHub saltee los crons de Ingesta (pasa: en este repo nunca dispararon). La tabla de métricas queda en el resumen de la corrida; el reporte, el modelo y la base de MLflow se bajan como artifact.
+Corre en GitHub Actions el día 4 de cada mes, o a mano desde Actions → Entrenamiento. Antes de entrenar actualiza los recorridos y el clima en Neon, así que alcanza con correrlo una vez por mes aunque GitHub demore o saltee los crons de Ingesta (pasa: el horario termina corriendo cada varias horas). La tabla de métricas queda en el resumen de la corrida; el reporte, el modelo y la base de MLflow se bajan como artifact.
 
 ```bash
 pip install -e ".[train]"
